@@ -1,0 +1,32 @@
+[package]
+name = "nila"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "A terminal for Windows with its own look, running real PowerShell."
+publish = false
+
+[dependencies]
+# The terminal core: talks to the shell and turns its output into a grid of cells.
+alacritty_terminal = "0.26"
+# System clipboard.
+arboard = { version = "3.7", default-features = false }
+# The window and the drawing.
+eframe = { version = "0.38", default-features = false, features = [
+    "default_fonts",
+    "glow",
+    "system_fonts",
+    "x11",
+] }
+
+# Only used on Windows, to ask for rounded corners.
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+] }
+
+[profile.release]
+lto = "thin"
+strip = true
