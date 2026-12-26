@@ -7,7 +7,7 @@ use eframe::egui::{Align2, Rect, Ui, pos2, vec2};
 use sysinfo::System;
 
 use super::glass::Sort;
-use super::pixel::{Kit, heading, tip};
+use super::kit::{Kit, heading, tip};
 use super::window::{Layout, dinosaur};
 use crate::app::{App, duration_words};
 use crate::config::Motion;
@@ -60,7 +60,7 @@ impl App {
 
         // The time, and Milo.
         let left = card(0.0, 220.0);
-        kit.glass("left card", left, 5, Sort::Card);
+        kit.glass("left card", left, 10.0, Sort::Card);
         let clock = platform::now();
         kit.pen.text(
             left.center_top() + vec2(0.0, 10.0),
@@ -70,7 +70,7 @@ impl App {
             theme.accent,
         );
         kit.pen.text(left.center_top() + vec2(0.0, 74.0), Align2::CENTER_TOP, clock.date, kit.font(12.0), theme.muted);
-        let px = super::pixel::art_pixel(kit.scale, 5.0);
+        let px = super::kit::art_pixel(ui.ctx().pixels_per_point(), 5.0);
         let act = self.milo.act(self.around(), self.now);
         let frame =
             if self.config.motion == Motion::Off { STILL } else { ((self.now - self.started).as_millis() / 110) as usize };
@@ -79,7 +79,7 @@ impl App {
             pos2(left.left() + 14.0, left.bottom() - 3.0 * px),
             pos2(left.right() - 14.0, left.bottom() - 2.0 * px),
         );
-        kit.pen.fill(ground, 0, theme.milo.shade);
+        kit.pen.fill(ground, 0.0, theme.milo.shade);
         dinosaur(ui.painter(), corner, px, act, frame, false, &theme);
         if kit.hit(Rect::from_min_max(corner, left.max), "big milo").clicked() {
             self.milo.pet(self.now);
@@ -87,7 +87,7 @@ impl App {
 
         // This session, and the computer.
         let middle = card(232.0, if roomy { 240.0 } else { inner.width() - 232.0 });
-        kit.glass("middle card", middle, 5, Sort::Card);
+        kit.glass("middle card", middle, 10.0, Sort::Card);
         let at = |y: f32| middle.min + vec2(16.0, y);
         kit.pen.text(at(12.0), Align2::LEFT_TOP, "This session", heading(18.0), theme.text);
         let longest = self.stats.longest.as_ref().map_or_else(|| "none yet".to_owned(), |done| duration_words(done.took));
@@ -119,7 +119,7 @@ impl App {
 
     fn latest_commands(&mut self, kit: &Kit, card: Rect) {
         let theme = kit.theme;
-        kit.glass("card card", card, 5, Sort::Card);
+        kit.glass("card card", card, 10.0, Sort::Card);
         kit.pen.text(card.min + vec2(16.0, 12.0), Align2::LEFT_TOP, "Latest commands", heading(18.0), theme.text);
         if self.recent.is_empty() {
             let words = "Commands you run show up here.\nClick one to type it again.";
@@ -130,7 +130,7 @@ impl App {
         let row_at =
             |i: usize| Rect::from_min_size(card.min + vec2(6.0, 42.0 + i as f32 * 29.0), vec2(card.width() - 12.0, 28.0));
         let under = (0..self.recent.len().min(8)).map(row_at).find(|row| kit.ui.rect_contains_pointer(*row));
-        kit.pen.painter.add(kit.drop("latest drop", under, 4, Sort::Lens));
+        kit.pen.painter.add(kit.drop("latest drop", under, 8.0, Sort::Lens));
         for (i, done) in self.recent.iter().take(8).enumerate() {
             let row = row_at(i);
             let response = kit.hit(row, ("latest", i));
@@ -141,7 +141,7 @@ impl App {
                 Some(_) => theme.bad,
                 None => theme.muted,
             };
-            kit.pen.fill(Rect::from_center_size(row.left_center() + vec2(13.0, 0.0), vec2(6.0, 6.0)), 0, color);
+            kit.pen.fill(Rect::from_center_size(row.left_center() + vec2(13.0, 0.0), vec2(6.0, 6.0)), 9.0, color);
             let time = kit.pen.text(
                 row.right_center() - vec2(8.0, 0.0),
                 Align2::RIGHT_CENTER,

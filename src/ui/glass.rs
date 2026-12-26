@@ -6,10 +6,9 @@
 //!
 //! 1. In the middle it averages many points around each pixel: frosted glass.
 //! 2. Near the edge, where glass is rounded, it looks up a point further in
-//!    instead, as light bends there. Red, green and blue bend by slightly
-//!    different amounts, which gives the faint colour fringes of thick glass.
-//! 3. Edges that face the light shine. The light follows the mouse, and the edge
-//!    has the faint rainbow of a soap bubble.
+//!    instead, as light bends there.
+//! 3. A thin line at the edge shines where it faces the light, and the light
+//!    follows the mouse.
 //! 4. A click sends a ripple through it, a band of light sweeps over it when
 //!    something goes well, and raindrops sit on it after a command failed.
 //!
@@ -23,7 +22,7 @@ use eframe::egui::{AsIdSalt, Color32, Id, PaintCallback, Pos2, Rect, Shape, vec2
 use eframe::egui_glow::{CallbackFn, ShaderVersion};
 use eframe::glow::{self, HasContext};
 
-use super::pixel::Kit;
+use super::kit::Kit;
 use crate::theme::{fade, mix};
 
 /// How long a ripple lasts, and how long the band of light takes, in seconds.
@@ -34,8 +33,6 @@ const RIPPLES: usize = 3;
 /// What a piece of glass is for. That decides how thick and how clear it is.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Sort {
-    /// The window itself.
-    Frame,
     /// A panel with text that opens on top.
     Sheet,
     /// A part of the bar.
@@ -48,8 +45,6 @@ pub enum Sort {
     Card,
     /// A button in some colour. The number says how much colour, from 0 to 1.
     Gel(Color32, f32),
-    /// The round part that you move on a switch.
-    Bead,
     /// A hollow, for what you type and for what fills up.
     Well,
     /// A split pane, and whether it has the keyboard.
@@ -84,98 +79,64 @@ struct Slide {
 
 impl Kit<'_> {
     /// A piece of glass, as a shape. `on` fades it in, from 0 to 1.
-    pub fn slab(&self, id: impl AsIdSalt, rect: Rect, round: usize, sort: Sort, on: f32) -> Shape {
+    pub fn slab(&self, id: impl AsIdSalt, rect: Rect, round: f32, sort: Sort, on: f32) -> Shape {
         let (t, room) = (self.theme, &self.room);
         let rect = self.pen.snap(rect);
         if on <= 0.01 || rect.width() < 1.0 || rect.height() < 1.0 {
             return Shape::Noop;
         }
-        let white = if t.light { Color32::WHITE } else { mix(Color32::WHITE, t.accent, 0.12) };
         let base = Slab {
             rect,
-            round,
-            px: self.pen.px,
+            round: round.min(rect.width().min(rect.height()) / 2.0),
             tint: t.surface,
             cover: 0.5,
             blur: 18.0,
-            bevel: 16.0,
-            bend: 22.0,
-            shine: white,
+            bevel: 14.0,
+            bend: 12.0,
+            shine: Color32::WHITE,
             gleam: 1.0,
-            film: 0.5,
-            gloss: 0.0,
             light: room.light,
             ripples: room.ripples.clone(),
             sweep: room.sweep,
             wet: 0.0,
             time: room.time,
         };
+        let deep = if t.light { t.background } else { mix(t.background, Color32::BLACK, 0.25) };
         let (slab, shadow) = match sort {
-            Sort::Frame => {
-                (Slab { tint: t.background, cover: 0.0, blur: 0.0, bevel: 12.0, bend: 12.0, gleam: 0.6, film: 0.8, ..base }, 0.0)
-            }
             // Holds text over text, so it needs more frost and more tint.
             Sort::Sheet => (
                 Slab {
-                    tint: t.background,
-                    cover: if t.light { 0.6 } else { 0.42 },
-                    blur: 30.0,
-                    bevel: 24.0,
-                    bend: 40.0,
-                    film: 1.0,
+                    tint: deep,
+                    cover: if t.light { 0.64 } else { 0.56 },
+                    blur: 34.0,
+                    bevel: 20.0,
+                    bend: 24.0,
                     sweep: room.opening,
                     ..base
                 },
-                0.1,
+                0.42,
             ),
-            Sort::Bar => (Slab { cover: 0.24, wet: room.wet, film: 0.8, ..base }, 0.055),
-            Sort::Bubble => {
-                (Slab { tint: t.background, cover: 0.45, blur: 12.0, bevel: 10.0, bend: 14.0, wet: room.wet * 0.6, ..base }, 0.05)
-            }
-            Sort::Lens => {
-                (Slab { tint: t.text, cover: 0.09, blur: 0.0, bevel: 12.0, bend: 14.0, gleam: 1.15, gloss: 0.5, ..base }, 0.0)
-            }
-            Sort::Card => {
-                (Slab { tint: t.text, cover: 0.05, blur: 0.0, bevel: 12.0, bend: 12.0, gleam: 0.6, sweep: None, ..base }, 0.0)
-            }
-            Sort::Gel(color, cover) => (
-                Slab {
-                    tint: color,
-                    cover,
-                    blur: 0.0,
-                    bevel: 9.0,
-                    bend: 9.0,
-                    shine: mix(white, color, 0.2),
-                    gleam: 1.0,
-                    gloss: 1.0,
-                    film: 0.2,
-                    sweep: None,
-                    ..base
-                },
-                0.0,
-            ),
-            Sort::Bead => (
-                Slab { tint: Color32::WHITE, cover: 0.5, blur: 0.0, bevel: 8.0, bend: 10.0, gleam: 1.7, gloss: 1.0, ..base },
-                0.03,
-            ),
+            Sort::Bar => (Slab { tint: deep, cover: if t.light { 0.4 } else { 0.3 }, ..base }, 0.22),
+            Sort::Bubble => (Slab { tint: deep, cover: 0.55, blur: 14.0, bevel: 8.0, bend: 8.0, wet: room.wet, ..base }, 0.25),
+            Sort::Lens => (Slab { tint: t.text, cover: 0.09, blur: 0.0, bend: 0.0, gleam: 0.7, ..base }, 0.0),
+            Sort::Card => (Slab { tint: t.text, cover: 0.045, blur: 0.0, bend: 0.0, gleam: 0.45, sweep: None, ..base }, 0.0),
+            Sort::Gel(color, cover) => (Slab { tint: color, cover, blur: 0.0, bend: 0.0, gleam: 0.8, sweep: None, ..base }, 0.0),
             Sort::Well => (
                 Slab {
-                    tint: if t.light { t.raised } else { mix(t.background, Color32::BLACK, 0.4) },
-                    cover: if t.light { 0.6 } else { 0.38 },
+                    tint: if t.light { t.raised } else { Color32::BLACK },
+                    cover: if t.light { 0.6 } else { 0.24 },
                     blur: 0.0,
-                    bevel: 6.0,
-                    bend: 5.0,
-                    gleam: 0.55,
-                    film: 0.2,
+                    bend: 0.0,
+                    gleam: 0.35,
                     sweep: None,
                     ..base
                 },
                 0.0,
             ),
             Sort::Pane(marked) => {
-                let shine = if marked { mix(t.accent, Color32::WHITE, 0.15) } else { base.shine };
-                let gleam = if marked { 1.5 } else { 0.7 };
-                (Slab { tint: t.background, cover: 0.1, blur: 0.0, shine, gleam, bend: 20.0, ..base }, 0.03)
+                let shine = if marked { mix(t.accent, Color32::WHITE, 0.35) } else { base.shine };
+                let gleam = if marked { 1.3 } else { 0.55 };
+                (Slab { tint: t.background, cover: 0.12, blur: 0.0, bend: 0.0, shine, gleam, ..base }, 0.0)
             }
         };
         if !room.glass.works() {
@@ -191,16 +152,14 @@ impl Kit<'_> {
     }
 
     /// The same without the graphics card: a tint and a line around it.
-    fn plain(&self, rect: Rect, round: usize, sort: Sort, on: f32) -> Shape {
+    fn plain(&self, rect: Rect, round: f32, sort: Sort, on: f32) -> Shape {
         let t = self.theme;
         let (fill, line) = match sort {
-            Sort::Frame => return Shape::Noop,
             Sort::Sheet => (fade(t.surface, 0.96), 0.16),
             Sort::Bar | Sort::Bubble => (fade(t.surface, 0.85), 0.14),
             Sort::Lens => (fade(t.text, 0.1), 0.0),
             Sort::Card => (fade(t.text, 0.06), 0.0),
             Sort::Gel(color, cover) => (fade(color, cover), 0.0),
-            Sort::Bead => (t.text, 0.0),
             Sort::Well => (t.raised, 0.0),
             Sort::Pane(_) => (fade(t.background, 0.25), 0.14),
         };
@@ -208,13 +167,13 @@ impl Kit<'_> {
         Shape::Vec(vec![self.pen.filled(rect, round, fade(fill, on)), self.pen.outlined(rect, round, fade(edge, on))])
     }
 
-    pub fn glass(&self, id: impl AsIdSalt, rect: Rect, round: usize, sort: Sort) {
+    pub fn glass(&self, id: impl AsIdSalt, rect: Rect, round: f32, sort: Sort) {
         self.pen.painter.add(self.slab(id, rect, round, sort, 1.0));
     }
 
     /// Glass that flows to wherever it is wanted, like a drop of water, and
     /// fades out when it isn't wanted anywhere.
-    pub fn drop(&self, id: impl AsIdSalt + Copy, to: Option<Rect>, round: usize, sort: Sort) -> Shape {
+    pub fn drop(&self, id: impl AsIdSalt + Copy, to: Option<Rect>, round: f32, sort: Sort) -> Shape {
         let on = self.ease((id, "drop"), to.is_some());
         let key = self.ui.scope_id().with((id, "slide"));
         let ctx = self.ui.ctx();
@@ -249,9 +208,7 @@ impl Kit<'_> {
 #[derive(Clone)]
 pub struct Slab {
     pub rect: Rect,
-    /// Corner size in art pixels, and the size of one.
-    pub round: usize,
-    pub px: f32,
+    pub round: f32,
     pub tint: Color32,
     /// How much of the tint covers what is behind, from 0 to 1.
     pub cover: f32,
@@ -261,9 +218,6 @@ pub struct Slab {
     pub bend: f32,
     pub shine: Color32,
     pub gleam: f32,
-    /// The rainbow at the edge, and the bright upper half that jelly has.
-    pub film: f32,
-    pub gloss: f32,
     pub light: Pos2,
     pub ripples: Vec<(Pos2, f32)>,
     pub sweep: Option<f32>,
@@ -421,9 +375,7 @@ impl Renderer {
             two("u_size", size[0] as f32, size[1] as f32);
             two("u_from", (left - from[0]) as f32, (bottom - from[1]) as f32);
             two("u_region", region[0] as f32, region[1] as f32);
-            let px = (slab.px * scale).round().max(1.0);
-            one("u_px", px);
-            one("u_round", (slab.round as f32).min((size[0].min(size[1]) as f32 / 2.0 / px).floor()));
+            one("u_round", slab.round * scale);
             one("u_blur", slab.blur * scale);
             one("u_bevel", (slab.bevel * scale).max(1.0));
             one("u_bend", slab.bend * scale);
@@ -439,8 +391,6 @@ impl Renderer {
             gl.uniform_3_f32_slice(place("u_ripples").as_ref(), &ripples);
             // Out of sight when there is none.
             one("u_sweep", slab.sweep.map_or(-9.0, |part| part * 1.6 - 0.3));
-            one("u_film", slab.film);
-            one("u_gloss", slab.gloss);
             one("u_wet", slab.wet);
             one("u_time", slab.time);
             four("u_tint", slab.tint, slab.cover);
@@ -480,7 +430,6 @@ uniform vec2 u_size;
 uniform vec2 u_from;
 uniform vec2 u_region;
 uniform vec2 u_light;
-uniform float u_px;
 uniform float u_round;
 uniform float u_blur;
 uniform float u_bevel;
@@ -490,24 +439,14 @@ uniform vec4 u_tint;
 uniform vec4 u_shine;
 uniform vec3 u_ripples[3];
 uniform float u_sweep;
-uniform float u_film;
-uniform float u_gloss;
 uniform float u_wet;
 uniform float u_time;
 in vec2 v_at;
 out vec4 color;
 
-// Whether a point is inside the panel with its stepped corners.
-bool inside(vec2 at) {
-    vec2 cell = floor(min(at, u_size - at) / u_px);
-    if (cell.x >= u_round || cell.y >= u_round) return true;
-    float y = u_round - cell.y - 0.5;
-    return cell.x >= floor(u_round - sqrt(max(u_round * u_round - y * y, 0.0)) + 0.5);
-}
-
 // Distance to the edge, for the smooth shape of the glass.
 float depth(vec2 at) {
-    float r = max(u_round * u_px, 1.0);
+    float r = max(u_round, 0.001);
     vec2 q = abs(at - u_size * 0.5) - u_size * 0.5 + r;
     return r - length(max(q, 0.0)) - min(max(q.x, q.y), 0.0);
 }
@@ -555,14 +494,14 @@ vec3 rain(vec2 at) {
 }
 
 void main() {
-    if (!inside(v_at)) discard;
-    float deep = max(depth(v_at), 0.0);
+    float edge = depth(v_at);
+    float deep = max(edge, 0.0);
     vec2 e = vec2(1.0, 0.0);
     vec2 out_ = vec2(depth(v_at - e.xy) - depth(v_at + e.xy), depth(v_at - e.yx) - depth(v_at + e.yx));
     vec2 normal = out_ / max(length(out_), 0.001);
 
     // Steep at the very edge, flat further in.
-    float slope = pow(clamp(1.0 - deep / u_bevel, 0.0, 1.0), 2.2);
+    float slope = pow(clamp(1.0 - deep / u_bevel, 0.0, 1.0), 2.4);
     vec2 bent = -normal * slope * u_bend;
     float extra = 0.0;
     for (int i = 0; i < 3; i++) {
@@ -570,51 +509,44 @@ void main() {
         if (ripple.z < 0.0) continue;
         vec2 way = v_at - ripple.xy;
         float far = length(way);
-        float wave = (far - ripple.z * 300.0 * u_scale) / (26.0 * u_scale);
+        float wave = (far - ripple.z * 300.0 * u_scale) / (30.0 * u_scale);
         float high = exp(-wave * wave) * (1.0 - ripple.z) * (1.0 - ripple.z);
-        bent += way / max(far, 1.0) * high * sin(wave * 3.0) * 16.0 * u_scale;
-        extra += high * (0.10 + 0.16 * max(sin(wave * 3.0), 0.0));
+        bent += way / max(far, 1.0) * high * sin(wave * 3.0) * 9.0 * u_scale;
+        extra += high * 0.09;
     }
     if (u_wet > 0.01) {
         vec3 drops = rain(v_at);
         bent += drops.xy;
-        extra += drops.z;
+        extra += drops.z * 0.7;
     }
-    float blur = u_blur * (1.0 - 0.7 * slope);
-    vec4 seen = behind(v_at + bent, blur);
-    if (slope > 0.02) {
-        seen.r = behind(v_at + bent * 1.22, blur).r;
-        seen.b = behind(v_at + bent * 0.78, blur).b;
-    }
+    vec4 seen = behind(v_at + bent, u_blur * (1.0 - 0.5 * slope));
 
     // Frosted glass makes colours a little richer.
     float grey = dot(seen.rgb, vec3(0.3, 0.6, 0.1));
-    seen.rgb = max(mix(vec3(grey), seen.rgb, u_blur > 1.0 ? 1.45 : 1.0), 0.0);
+    seen.rgb = max(mix(vec3(grey), seen.rgb, u_blur > 1.0 ? 1.25 : 1.0), 0.0);
     vec3 mixed = mix(seen.rgb, u_tint.rgb, u_tint.a);
     float solid = mix(seen.a, 1.0, u_tint.a);
 
     vec2 toward = u_light - v_at;
     float facing = dot(normal, toward / max(length(toward), 1.0));
-    float rim = 1.0 - smoothstep(u_px * 0.9, u_px * 1.1, deep);
-    float near = exp(-dot(toward, toward) / (2.0 * pow(170.0 * u_scale, 2.0)));
-    float light = rim * (0.22 + 0.7 * pow(max(facing, 0.0), 2.0) * (0.45 + near) + 0.22 * pow(max(-facing, 0.0), 3.0));
-    light += slope * (0.05 + 0.2 * max(facing, 0.0));
-    light += 0.085 * smoothstep(0.0, 1.0, v_at.y / u_size.y) + 0.08 * near;
+    float near = exp(-dot(toward, toward) / (2.0 * pow(190.0 * u_scale, 2.0)));
+    float up = v_at.y / u_size.y;
+    // One thin line, brighter above and towards the light.
+    float rim = 1.0 - smoothstep(0.6, 1.6, abs(edge - 0.6 * u_scale) / (0.6 * u_scale));
+    float light = rim * (0.07 + 0.11 * max(normal.y, 0.0) + 0.34 * pow(max(facing, 0.0), 2.0) * (0.3 + near));
+    light += slope * 0.03 * max(facing, 0.0);
+    light += 0.035 * smoothstep(0.2, 1.0, up) + 0.03 * near;
     // The band of light, leaning to the right.
     float band = (v_at.x + v_at.y * 0.6) / (u_size.x + u_size.y * 0.6) - u_sweep;
-    light += (0.16 + 0.5 * rim) * exp(-band * band / 0.006);
-    // Jelly: a bright upper half with a clear end, and a glow at the bottom.
-    float up = v_at.y / u_size.y;
-    float half_ = smoothstep(0.5, 0.54, up) * smoothstep(u_px * 1.2, u_px * 2.4, deep);
-    light += u_gloss * (half_ * (0.05 + 0.13 * (up - 0.5) * 2.0) + 0.09 * smoothstep(0.35, 0.0, up));
+    light += (0.06 + 0.35 * rim) * exp(-band * band / 0.012);
     light = max(light + extra, 0.0) * u_shine.a;
-    // A soap bubble's colours change with the angle.
-    vec3 film = cos(6.2832 * (normal.x * 0.35 - normal.y * 0.3 + slope * 0.8 + vec3(0.0, 0.33, 0.67)));
-    vec3 glow = u_shine.rgb * (1.0 + film * u_film * (0.18 * rim + 0.18 * slope));
     // A trace of grain hides the bands that smooth gradients get.
     float grain = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
-    mixed += glow * light + grain * 0.012 * solid;
+    mixed += u_shine.rgb * light + grain * 0.010 * solid;
     solid = clamp(solid + light, 0.0, 1.0);
-    color = vec4(clamp(mixed, 0.0, solid), solid);
+    vec4 glass = vec4(clamp(mixed, 0.0, solid), solid);
+    // Smooth corners: at the border, a part of what is behind stays.
+    vec4 bare = textureLod(u_behind, (v_at + u_from) / u_region, 0.0);
+    color = mix(bare, glass, clamp(edge + 0.5, 0.0, 1.0));
 }
 ";

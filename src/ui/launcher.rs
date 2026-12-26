@@ -6,7 +6,7 @@ use eframe::egui::{Rect, Ui, pos2, vec2};
 use super::field;
 use super::glass::Sort;
 use super::icons;
-use super::pixel::Kit;
+use super::kit::Kit;
 use super::window::Layout;
 use crate::actions::{ACTIONS, Action};
 use crate::app::App;
@@ -138,9 +138,9 @@ impl App {
             // Moves along with the panel while that rises.
             let chosen = (shown > 0 && come >= 1.0 - 1e-3).then(|| row_at(state.chosen - first));
             if come < 1.0 - 1e-3 && shown > 0 {
-                kit.glass("chosen still", row_at(state.chosen - first), 4, Sort::Gel(theme.accent, 0.3));
+                kit.glass("chosen still", row_at(state.chosen - first), 8.0, Sort::Gel(theme.accent, 0.3));
             }
-            ui.painter().add(kit.drop("chosen", chosen, 4, Sort::Gel(theme.accent, 0.3)));
+            ui.painter().add(kit.drop("chosen", chosen, 8.0, Sort::Gel(theme.accent, 0.3)));
             for (slot, index) in (first..first + shown).enumerate() {
                 let entry = &entries[index];
                 let row = row_at(slot);
@@ -160,8 +160,8 @@ impl App {
                         let scheme = crate::theme::Theme::named(name);
                         for (i, color) in [scheme.background, scheme.accent, scheme.third].into_iter().enumerate() {
                             kit.pen.fill(
-                                Rect::from_center_size(spot + vec2(i as f32 * 8.0 - 8.0, 0.0), vec2(8.0, 16.0)),
-                                0,
+                                Rect::from_center_size(spot + vec2(i as f32 * 7.0 - 7.0, 0.0), vec2(11.0, 11.0)),
+                                9.0,
                                 color,
                             );
                         }
@@ -189,7 +189,7 @@ impl App {
                 }
             }
             let input = Rect::from_min_max(pos2(rect.left() + 10.0, rect.bottom() - 48.0), rect.max - vec2(10.0, 10.0));
-            kit.glass("launcher well", input, 5, Sort::Well);
+            kit.glass("launcher well", input, 10.0, Sort::Well);
             kit.icon(input.left_center() + vec2(22.0, 0.0), icons::SEARCH, theme.muted);
         }
         let line = Rect::from_min_max(pos2(rect.left() + 54.0, rect.bottom() - 42.0), rect.max - vec2(22.0, 16.0));
@@ -207,7 +207,7 @@ impl App {
     }
 }
 
-fn action_icon(action: Action) -> icons::Art {
+fn action_icon(action: Action) -> icons::Icon {
     match action {
         Action::NewTab | Action::PickProfile | Action::ReopenClosed => icons::PLUS,
         Action::SplitPane(Split::Down) => icons::SPLIT_DOWN,
@@ -221,7 +221,7 @@ fn action_icon(action: Action) -> icons::Art {
         Action::NewWindow | Action::Dashboard | Action::NextTab | Action::PreviousTab | Action::LastTab => icons::WINDOW,
         Action::Copy | Action::Paste | Action::SelectAll | Action::DuplicateTab => icons::COPY,
         Action::RenameTab => icons::PENCIL,
-        Action::ColorTab | Action::NextScheme => icons::SPARK,
+        Action::ColorTab | Action::NextScheme => icons::PALETTE,
         Action::ClearBuffer => icons::TRASH,
         Action::SaveOutput => icons::FOLDER,
         Action::RestartShell => icons::REFRESH,
@@ -230,7 +230,8 @@ fn action_icon(action: Action) -> icons::Art {
         Action::ToggleMilo | Action::PetMilo => icons::HEART,
         Action::ToggleScenery | Action::MoreScenery | Action::LessScenery => icons::SCENERY,
         Action::FocusMode => icons::EYE,
-        Action::Fullscreen | Action::ZoomPane | Action::BiggerText | Action::SmallerText | Action::ResetText => icons::MAXIMIZE,
+        Action::Fullscreen | Action::ZoomPane => icons::FULLSCREEN,
+        Action::BiggerText | Action::SmallerText | Action::ResetText => icons::TEXT,
         _ => icons::RIGHT,
     }
 }

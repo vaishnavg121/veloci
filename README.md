@@ -1,6 +1,6 @@
 # Veloci
 
-A pixel terminal for Windows with every shell you have, real glass, a quiet landscape behind your text, and Milo the dinosaur, who reacts to what happens. Written in Rust.
+A calm glass terminal for Windows with every shell you have, and Milo the dinosaur, who lives in a small pixel world at the bottom and reacts to what happens. Written in Rust.
 
 ![Veloci with the background on](docs/veloci.png)
 
@@ -45,7 +45,12 @@ Change any of them under `[keys]` in the settings file: `"ctrl+shift+m" = "zoom-
 
 | What happens | What Milo does |
 | --- | --- |
-| You type, delete a lot, or type "?" | Types along, sweeps up, wonders |
+| You type | Keeps up with your cursor and works along |
+| You stop in the middle of a line | Thinks, or has a coffee |
+| You press Enter, or type "!" | Jumps |
+| Your mouse comes down to him | Runs after it |
+| Nothing goes on | Strolls, runs and hops about |
+| You delete a lot, or type "?" | Sweeps up, wonders |
 | A build, a test, a download or an AI agent runs | Builds, examines, delivers, or thinks |
 | A command took over 2 seconds and worked | Celebrates |
 | A command fails | Cries, and it starts to rain |
@@ -54,7 +59,7 @@ Change any of them under `[keys]` in the settings file: `"ctrl+shift+m" = "zoom-
 | Nothing for 3 minutes | Falls asleep |
 | You click him | Is happy. Click five times fast and see. |
 
-Each command that works adds a floor to the town. The moon wanes as you scroll back.
+Each command that works adds a floor to the town.
 
 ## Build it yourself
 
@@ -72,7 +77,8 @@ Each command that works adds a floor to the town. The moon wanes as you scroll b
 - A **pseudoconsole** (ConPTY) is a console without a window. Windows gives us two pipes: one to type into, one to read from.
 - Output mixes text with **escape sequences**, such as `ESC[31m` for "red from here on". The `alacritty_terminal` library turns them into a grid.
 - **Shell integration** is how Milo knows things. Veloci wraps the shell's prompt so that it also prints invisible marks: a command started, or it ended with this exit code. `signals.rs` picks them out of the output.
-- The **background** is drawn first, small and then enlarged into art pixels. A veil in the shell's own colour goes over it, thinner towards the ground, and the text comes last. Settings > Look > Strength sets how much shows through.
+- The **background** has no sky of its own: it is see-through, so the glass and your desktop show, and only the ground is solid. Settings > Look > Strength sets how much there is.
+- The **name** at the top of a new tab is one invisible sign that the shell prints. `view.rs` draws the name wherever it finds that sign, so it scrolls away with the text.
 - The **window** is see-through, and Windows 11 frosts your desktop behind it (acrylic). Settings > Look > Glass sets how much.
 - **Panels** are real glass: `src/ui/glass.rs` holds a shader, a small program for the graphics card. It copies what is on screen behind a panel, blurs it, bends it along the rounded edge and lets the edge shine towards your mouse. Clicks send ripples through it, a band of light sweeps over it when a longer command worked, and raindrops sit on it after one failed.
 - The **pills** at the bottom show your folder, your git branch and how the last command went. Click the first two to copy them.
@@ -80,9 +86,10 @@ Each command that works adds a floor to the town. The moon wanes as you scroll b
 | File | Job |
 | --- | --- |
 | `src/ui/glass.rs` | Every kind of glass (`Sort`), and the shader. |
-| `assets/tools/icons.py` | Draws the icons. Run it with Python and Pillow after a change. |
+| `assets/tools/icons.py` | Picks the icons out of Material Symbols. Add a line there for a new one. |
 | `src/theme.rs` | Every colour. Copy a scheme in `SCHEMES` to make your own. |
 | `src/milo/sprite.rs` | Milo as letters, one for each pixel. |
+| `src/milo/walk.rs` | How he strolls, runs and jumps. |
 | `src/milo/mood.rs` | Which act follows what. `part_for` reads the command. |
 | `src/ui/` | The top bar, launcher, dashboard, settings and landscape. |
 | `src/app.rs` | Ties it together: tabs, keys, news from the shells. |
@@ -95,4 +102,4 @@ Each command that works adds a floor to the town. The moon wanes as you scroll b
 
 Settings are in `%APPDATA%\Veloci\settings.toml`.
 
-The fonts Departure Mono (Helena Zhang) and Pixelify Sans (The Pixelify Sans Project Authors) are under the SIL Open Font License. Their licences are in `assets`.
+The fonts Rubik (The Rubik Project Authors), JetBrains Mono (The JetBrains Mono Project Authors) and Departure Mono (Helena Zhang) are under the SIL Open Font License. The icons are from Material Symbols (Google), under the Apache License 2.0. Their licences are in `assets`.

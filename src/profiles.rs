@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::config::{Config, CustomProfile};
 use crate::ui::icons;
+use crate::ui::kit::Sign;
 
 /// Which kind of shell it is. That decides how Veloci hooks into its prompt.
 #[derive(Clone, PartialEq, Debug)]
@@ -53,18 +54,17 @@ impl Profile {
     }
 
     /// Its picture, and the colour of the tile behind it.
-    pub fn icon(&self) -> (icons::Art, u32) {
+    pub fn icon(&self) -> (Sign, u32) {
         match &self.kind {
-            Kind::PowerShell if self.name.contains('7') => (icons::POWERSHELL_7, 0x3b4f78),
-            Kind::PowerShell if self.name.contains("Developer") => (icons::TOOLS, 0x7a5bb0),
-            Kind::PowerShell => (icons::POWERSHELL, 0x2f6fc4),
-            Kind::Cmd if self.name.contains("Developer") => (icons::TOOLS, 0x7a5bb0),
-            Kind::Cmd => (icons::PROMPT, 0x4a4f57),
-            Kind::Wsl(name) => (icons::LINUX, linux_color(name)),
-            Kind::Bash if self.name.contains("Git") => (icons::GIT, 0xc4553b),
-            Kind::Bash => (icons::LINUX, 0x3f8f6b),
-            Kind::Ssh => (icons::REMOTE, 0x2f8a8a),
-            Kind::Other => (icons::OTHER, 0x68707c),
+            Kind::PowerShell | Kind::Cmd if self.name.contains("Developer") => (Sign::Icon(icons::CODE), 0x7a5bb0),
+            Kind::PowerShell if self.name.contains('7') => (Sign::Letters(">7"), 0x45598a),
+            Kind::PowerShell => (Sign::Letters(">_"), 0x3a72bd),
+            Kind::Cmd => (Sign::Letters("C:"), 0x565c66),
+            Kind::Wsl(name) => (Sign::Letters("~$"), linux_color(name)),
+            Kind::Bash if self.name.contains("Git") => (Sign::Icon(icons::GIT), 0xb9583f),
+            Kind::Bash => (Sign::Letters("~$"), 0x3f8f6b),
+            Kind::Ssh => (Sign::Icon(icons::REMOTE), 0x2f8a8a),
+            Kind::Other => (Sign::Icon(icons::TERMINAL), 0x68707c),
         }
     }
 

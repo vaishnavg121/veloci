@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::actions::{Action, Keymap};
 use crate::config::{self, Backdrop, Bell, Config, MiloSize, Motion, Store};
 use crate::milo::mood::{Actor, Lasting, Short, part_for};
+use crate::milo::walk::{HOP, LEAP, Walk};
 use crate::panes::{Node, PaneId, Split, Tab, neighbour};
 use crate::profiles::{self, Kind, Profile};
 use crate::session::{Finished, News, Session, term_config};
@@ -23,7 +24,7 @@ use crate::ui::dialogs::{Closing, FindBar};
 use crate::ui::glass::Glass;
 use crate::ui::launcher::Launcher;
 use crate::ui::settings::Section;
-use crate::ui::window::{Layout, Walk};
+use crate::ui::window::Layout;
 use crate::view::{self, Ask, Look, View};
 use crate::{Request, fonts, input, platform};
 
@@ -152,6 +153,8 @@ pub struct App {
     pub opened: Instant,
     /// How much of the background is there, from 0 to 1, while it comes or goes.
     pub scene: f32,
+    /// How far the stage is free of the pills at its right end.
+    pub free_until: f32,
     /// A folder, when its git branch was read, and that branch.
     pub branch: (String, Instant, Option<String>),
     pub clipboard: Option<arboard::Clipboard>,
@@ -198,7 +201,7 @@ impl App {
             broadcast: false,
             fullscreen: false,
             milo: Actor::new(now),
-            walk: Walk::default(),
+            walk: Walk::new(now),
             bubble: None,
             stats: Stats::default(),
             recent: VecDeque::new(),
@@ -213,6 +216,7 @@ impl App {
             sweep: Some(now),
             opened: now,
             scene: 1.0,
+            free_until: f32::MAX,
             branch: (String::new(), now, None),
             clipboard: arboard::Clipboard::new().ok(),
             gauges: Default::default(),
@@ -296,7 +300,7 @@ impl App {
         let t = &self.theme;
         ctx.set_theme(if t.light { egui::Theme::Light } else { egui::Theme::Dark });
         // Asked for beforehand: inside the closure, `ctx` is locked.
-        let font = crate::ui::pixel::label(ctx.pixels_per_point(), 12.0);
+        let font = crate::ui::kit::label(12.0);
         ctx.all_styles_mut(|style| {
             style.visuals.window_fill = t.surface;
             style.visuals.window_stroke = egui::Stroke::new(1.0, t.line);
@@ -586,6 +590,7 @@ impl App {
             self.rain = false;
             if done.took > Duration::from_secs(2) {
                 self.sweep = Some(self.now);
+                self.walk.leap(3);
                 self.milo.react(Short::Done, self.now);
                 if here {
                     self.say(&format!("Done in {took}."), 5.0);
@@ -686,6 +691,12 @@ impl App {
                     let prefix = if alt { "\x1b" } else { "" };
                     self.erased = 0;
                     self.milo.react(if text == "?" { Short::Wondering } else { Short::Typing }, self.now);
+                    // A little hop now and then, and a real one for a "!".
+                    if text == "!" {
+                        self.walk.jump(LEAP);
+                    } else if crate::milo::mood::random().is_multiple_of(9) {
+                        self.walk.jump(HOP);
+                    }
                     self.type_text(format!("{prefix}{text}").into_bytes());
                 }
                 Event::Ime(ImeEvent::Commit(text)) if !captured => self.type_text(text.into_bytes()),
@@ -729,6 +740,7 @@ impl App {
     /// Command Prompt can't say when a command starts, so go by the Enter key.
     fn entered(&mut self) {
         self.erased = 0;
+        self.walk.jump(LEAP);
         let now = self.now;
         let Some(pane) = self.focused_mut() else { return };
         let (is_cmd, silent) = (pane.profile.kind == Kind::Cmd, matches!(pane.profile.kind, Kind::Other | Kind::Ssh));
@@ -771,7 +783,7 @@ impl App {
             term.selection = None;
         }
         drop(term);
-        self.set_clipboard(text);
+        self.set_clipboard(text.replace(crate::signals::NAME_SIGN, crate::APP_NAME));
         true
     }
 
@@ -1043,7 +1055,7 @@ impl App {
         let home = std::env::home_dir().unwrap_or_default();
         let folder = Some(home.join("Downloads")).filter(|folder| folder.is_dir()).unwrap_or(home);
         let path = folder.join(format!("Terminal {}.txt", platform::now().stamp));
-        match std::fs::write(&path, text.trim_end()) {
+        match std::fs::write(&path, text.replace(crate::signals::NAME_SIGN, crate::APP_NAME).trim_end()) {
             Ok(()) => self.say(&format!("Saved as {}", path.display()), 7.0),
             Err(error) => self.say(&format!("The output wasn't saved: {error}"), 7.0),
         }
@@ -1073,21 +1085,30 @@ impl App {
             let pane = self.panes.get_mut(&id).expect("every leaf has a pane");
             let session = pane.session.get_or_insert_with(|| {
                 let size = view::fit(ui, text, &self.config);
-                Session::start(ui.ctx().clone(), size, &pane.profile, pane.folder.clone(), &self.config)
-                    .map_err(|error| format!("{} didn't start: {error}", pane.profile.name))
+                Session::start(
+                    ui.ctx().clone(),
+                    size,
+                    &pane.profile,
+                    pane.folder.clone(),
+                    &self.config,
+                    self.config.greeting && single,
+                )
+                .map_err(|error| format!("{} didn't start: {error}", pane.profile.name))
             });
             let session = match session {
                 Ok(session) => session,
                 Err(problem) => {
                     let problem = problem.clone();
                     self.pane_problem(ui, text, &problem);
-                    if ui.interact(rect, ui.scope_id().with(("problem", id)), crate::ui::pixel::CLICK).clicked() {
+                    if ui.interact(rect, ui.scope_id().with(("problem", id)), crate::ui::kit::CLICK).clicked() {
                         self.tabs[self.active].focus = id;
                     }
                     continue;
                 }
             };
+            let shell = pane.profile.name.clone();
             let look = Look {
+                shell: &shell,
                 theme: &self.theme,
                 config: &self.config,
                 blink: still || ((self.now - self.started).as_millis() / 530).is_multiple_of(2),
@@ -1149,7 +1170,8 @@ impl App {
                     1000
                 }
             }
-            _ if self.walk.moving => 16,
+            _ if self.walk.airborne() || self.walk.moving && self.walk.running() => 16,
+            _ if self.walk.moving => 33,
             _ if !focused && !busy => 1000,
             _ if self.milo.asleep(self.now) && !busy => 440,
             Motion::Calm => 220,

@@ -11,20 +11,23 @@ use alacritty_terminal::vte::ansi::CursorShape;
 use eframe::egui::epaint::text::VariationCoords;
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
-    Color32, CursorIcon, Event, FontId, Key, Modifiers, MouseWheelUnit, Painter, PointerButton, Pos2, Rect, Response, Sense,
-    Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    Align2, Color32, CursorIcon, Event, FontId, Key, Modifiers, MouseWheelUnit, Painter, PointerButton, Pos2, Rect, Response,
+    Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 
-use crate::config::{Config, PIXEL_FONT};
+use crate::config::{Config, Motion, PIXEL_FONT};
 use crate::session::{Listener, Session};
-use crate::theme::{Theme, from_rgb};
-use crate::ui::pixel::crisp;
+use crate::signals::NAME_SIGN;
+use crate::theme::{Theme, fade, from_rgb};
+use crate::ui::kit::{crisp, label, wordmark};
 use crate::{boxdraw, input};
 
 /// How the text looks, for every pane.
 pub struct Look<'a> {
     pub theme: &'a Theme,
     pub config: &'a Config,
+    /// The shell's name, for while it loads.
+    pub shell: &'a str,
     /// The blinking cursor is in its visible half.
     pub blink: bool,
 }
@@ -275,7 +278,7 @@ impl View {
         ui.set_cursor_icon(CursorIcon::PointingHand);
         // The address in full, because the text on screen may say something else.
         let place = Rect::from_center_size(response.hover_pos().unwrap_or(area.min), vec2(0.0, cell.size.y + 8.0));
-        crate::ui::pixel::tip(&response.clone().with_new_rect(place), &address);
+        crate::ui::kit::tip(&response.clone().with_new_rect(place), &address);
         if response.clicked() {
             asks.push(Ask::Open(address));
         }
@@ -404,6 +407,31 @@ impl View {
         if blinks {
             cursor_shape = CursorShape::Hidden;
         }
+        // The name at the top. While the shell loads, a light goes over it.
+        let time = ui.input(|input| input.time);
+        let loading = session.ready.is_none();
+        let still = look.config.motion == Motion::Off;
+        let fresh = session.ready.is_none_or(|at| at.elapsed().as_secs_f32() < 0.9);
+        let wave = (fresh && !still).then(|| (time as f32 * 0.8).fract());
+        let name_height = 3.0 * cell.size.y;
+        let nothing_yet = cursor.point.line.0 == 0 && cursor.point.column.0 == 0 && offset == 0;
+        if loading && nothing_yet && session.greets {
+            cursor_shape = CursorShape::Hidden;
+            let on = (session.started.elapsed().as_secs_f32() / 0.25).min(1.0);
+            let wide = wordmark(&painter, area.min, name_height, theme, wave, on);
+            // A line that fills up as if it knew how long it takes. It never
+            // quite gets there, because nobody knows.
+            let line = Rect::from_min_size(area.min + vec2(3.0, name_height + 6.0), vec2(wide - 6.0, 2.0));
+            let part = 1.0 - (-session.started.elapsed().as_secs_f32() / 1.6).exp();
+            painter.rect_filled(line, 1.0, fade(theme.text, 0.1 * on));
+            painter.rect_filled(line.with_max_x(line.left() + line.width() * part), 1.0, fade(theme.accent, on));
+            let words = format!("Starting {}", look.shell);
+            painter.text(line.left_bottom() + vec2(0.0, 9.0), Align2::LEFT_TOP, words, label(12.5), fade(theme.muted, on));
+        }
+        if fresh {
+            ui.ctx().request_repaint();
+        }
+
         let cursor_color = content.colors[256 + 2].map_or(theme.accent, from_rgb);
 
         let mut runs: Vec<Run> = Vec::new();
@@ -454,6 +482,11 @@ impl View {
                 if flags.contains(Flags::STRIKEOUT) {
                     painter.hline(rect.x_range(), rect.center().y, stroke);
                 }
+            }
+            if c == NAME_SIGN {
+                runs.extend(open.take());
+                wordmark(&painter, rect.min, name_height, theme, wave, 1.0);
+                continue;
             }
             if !blank && boxdraw::draw(&painter, c, rect, color, cell.pixel) {
                 continue;
@@ -582,10 +615,10 @@ pub fn search_for(words: &str) -> Option<Search> {
 fn paint_cursor(painter: &Painter, rect: Rect, shape: CursorShape, color: Color32) {
     match shape {
         CursorShape::Beam => {
-            painter.rect_filled(rect.with_max_x(rect.left() + 2.0), 0, color);
+            painter.rect_filled(rect.with_max_x(rect.left() + 2.0), 0.0, color);
         }
         CursorShape::Underline => {
-            painter.rect_filled(rect.with_min_y(rect.bottom() - 2.0), 0, color);
+            painter.rect_filled(rect.with_min_y(rect.bottom() - 2.0), 0.0, color);
         }
         CursorShape::HollowBlock => {
             painter.rect_stroke(rect, 0, Stroke::new(1.0, color), StrokeKind::Inside);

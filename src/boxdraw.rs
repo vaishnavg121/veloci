@@ -92,7 +92,7 @@ pub fn draw(painter: &Painter, c: char, cell: Rect, color: Color32, pixel: f32) 
         )
     };
     let fill = |rect: Rect| {
-        painter.rect_filled(rect, 0, color);
+        painter.rect_filled(rect, 0.0, color);
     };
 
     if let Some([x0, y0, x1, y1]) = block(c) {
@@ -112,7 +112,7 @@ pub fn draw(painter: &Painter, c: char, cell: Rect, color: Color32, pixel: f32) 
         '▓' => Some(0.75),
         _ => None,
     } {
-        painter.rect_filled(cell, 0, color.gamma_multiply(strength));
+        painter.rect_filled(cell, 0.0, color.gamma_multiply(strength));
         return true;
     }
 

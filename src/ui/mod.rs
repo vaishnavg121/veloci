@@ -1,8 +1,8 @@
-//! The interface around the terminal, drawn in pixels.
+//! The interface around the terminal.
 //!
-//! - `pixel` draws panels, icons and controls.
+//! - `kit` draws shapes, icons and controls.
 //! - `backdrop` is the landscape or picture behind the glass.
-//! - `icons` has the pictures for `pixel`, made by `assets/tools/icons.py`.
+//! - `icons` has the pictures for `kit`, made by `assets/tools/icons.py`.
 //! - `glass` bends and blurs what is behind a panel.
 //! - `window` is the bar, the frame, the window buttons and Milo's stage.
 //! - `launcher`, `dashboard`, `settings` and `dialogs` open on top.
@@ -12,8 +12,8 @@ pub mod dashboard;
 pub mod dialogs;
 pub mod glass;
 pub mod icons;
+pub mod kit;
 pub mod launcher;
-pub mod pixel;
 pub mod settings;
 pub mod window;
 

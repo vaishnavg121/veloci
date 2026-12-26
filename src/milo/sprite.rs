@@ -139,6 +139,8 @@ impl Look {
 pub enum Move {
     Idle,
     Typing,
+    Walk,
+    Jump,
     Think,
     Run,
     Deliver,
@@ -249,6 +251,18 @@ pub fn pose(action: Move, frame: usize, look: Option<Look>) -> Grid {
         Idle if f == 6 => eye = Eye::Closed,
         Idle | Salute | Plan | Build | Test => {}
         Typing => bob = half,
+        Walk => {
+            bob = (f % 4 == 1) as i32;
+            tail_up = first;
+            legs = [
+                [(1, 0), (1, 0), (0, 0), (-1, 0), (-1, 0), (-1, -1), (0, -1), (1, -1)][f],
+                [(-1, 0), (-1, -1), (0, -1), (1, -1), (1, 0), (1, 0), (0, 0), (-1, 0)][f],
+            ];
+        }
+        Jump => {
+            (bob, tail_up, arm_up, mouth, eye) = (0, true, true, true, Eye::Happy);
+            legs = [(1, -1), (-1, -1)];
+        }
         Think => eye = Eye::Up,
         Run | Deliver => {
             bob = 0;

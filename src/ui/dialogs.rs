@@ -6,7 +6,7 @@ use eframe::egui::{Align2, Color32, Event, Key, Modifiers, Pos2, Rect, Ui, pos2,
 
 use super::glass::Sort;
 use super::icons;
-use super::pixel::{Kit, heading};
+use super::kit::{Kit, heading};
 use super::window::{Layout, find_spot, search_again};
 use super::{field, launcher};
 use crate::actions::Action;
@@ -132,7 +132,7 @@ impl App {
         // Darkens what is behind, and closes on a click beside the panel.
         let kit_theme = self.theme.clone();
         let kit = Kit::new(ui, &kit_theme);
-        kit.pen.fill(layout.window, 0, fade(Color32::BLACK, 0.14 * self.shown));
+        kit.pen.fill(layout.window, 0.0, fade(Color32::BLACK, 0.14 * self.shown));
         let beside =
             ui.interact(layout.window, ui.scope_id().with("beside"), eframe::egui::Sense::CLICK | eframe::egui::Sense::DRAG);
         if beside.clicked() || beside.secondary_clicked() {
@@ -150,7 +150,7 @@ impl App {
                 let rect = self.dialog(ui, layout, come, 380.0, 128.0, "Rename tab");
                 let theme = self.theme.clone();
                 let line = Rect::from_min_size(rect.min + vec2(18.0, 48.0), vec2(rect.width() - 36.0, 26.0));
-                Kit::new(ui, &theme).glass("rename well", line.expand2(vec2(8.0, 4.0)), 4, Sort::Well);
+                Kit::new(ui, &theme).glass("rename well", line.expand2(vec2(8.0, 4.0)), 8.0, Sort::Well);
                 let font = Kit::new(ui, &theme).font(13.0);
                 field(ui, line, "rename", text, "Empty for the automatic name", font, &theme).request_focus();
                 let kit = Kit::new(ui, &theme);
@@ -172,7 +172,7 @@ impl App {
                     theme.muted,
                 );
                 let preview = Rect::from_min_max(rect.min + vec2(18.0, 74.0), rect.max - vec2(18.0, 56.0));
-                kit.glass("preview", preview, 4, Sort::Well);
+                kit.glass("preview", preview, 8.0, Sort::Well);
                 for (i, line) in text.lines().take(5).enumerate() {
                     let words = if i == 4 && count > 5 { format!("and {} more", count - 4) } else { line.replace('\t', "  ") };
                     let ink = if i == 4 && count > 5 { theme.muted } else { theme.text };
@@ -256,7 +256,7 @@ impl App {
         let row_at =
             |n: usize| Rect::from_min_size(rect.min + vec2(8.0, 46.0 + n as f32 * ROW), vec2(rect.width() - 16.0, ROW - 2.0));
         let under = (0..shells.len()).map(row_at).find(|row| ui.rect_contains_pointer(*row));
-        ui.painter().add(kit.drop("picker drop", under, 4, Sort::Lens));
+        ui.painter().add(kit.drop("picker drop", under, 8.0, Sort::Lens));
         for (n, (index, profile)) in shells.into_iter().enumerate() {
             let row = row_at(n);
             let response = kit.hit(row, ("shell", index));
@@ -303,9 +303,9 @@ impl App {
     }
 
     fn show_tab_menu(&mut self, ui: &Ui, layout: &Layout, tab: usize, at: Pos2, come: f32) {
-        const ITEMS: [(Action, icons::Art, &str); 8] = [
+        const ITEMS: [(Action, icons::Icon, &str); 8] = [
             (Action::RenameTab, icons::PENCIL, "Rename"),
-            (Action::ColorTab, icons::SPARK, "Change colour"),
+            (Action::ColorTab, icons::PALETTE, "Change colour"),
             (Action::DuplicateTab, icons::COPY, "Duplicate"),
             (Action::MoveTabLeft, icons::LEFT, "Move left"),
             (Action::MoveTabRight, icons::RIGHT, "Move right"),
@@ -322,7 +322,7 @@ impl App {
         self.sheet(ui, layout, rect);
         let row_at = |i: usize| Rect::from_min_size(rect.min + vec2(8.0, 8.0 + i as f32 * 32.0), vec2(rect.width() - 16.0, 32.0));
         let under = (0..ITEMS.len()).map(row_at).find(|row| ui.rect_contains_pointer(*row));
-        ui.painter().add(kit.drop("menu drop", under, 4, Sort::Lens));
+        ui.painter().add(kit.drop("menu drop", under, 8.0, Sort::Lens));
         for (i, (action, art, words)) in ITEMS.into_iter().enumerate() {
             let row = row_at(i);
             let response = kit.hit(row, ("menu", words));

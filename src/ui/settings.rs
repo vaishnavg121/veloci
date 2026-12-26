@@ -6,7 +6,7 @@ use eframe::egui::{Align2, Rect, ScrollArea, Ui, UiBuilder, pos2, vec2};
 use super::field;
 use super::glass::Sort;
 use super::icons;
-use super::pixel::{Kit, Pen, heading};
+use super::kit::{Kit, Pen, heading};
 use super::window::Layout;
 use crate::actions::{ACTIONS, Action};
 use crate::app::App;
@@ -115,7 +115,7 @@ fn button(ui: &mut Ui, theme: &Theme, words: &str) -> bool {
 
 fn text_line(ui: &mut Ui, theme: &Theme, id: &str, text: &mut String, hint: &str) -> bool {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), eframe::egui::Sense::HOVER);
-    Kit::new(ui, theme).glass((id, "well"), rect.shrink2(vec2(0.0, 3.0)), 4, Sort::Well);
+    Kit::new(ui, theme).glass((id, "well"), rect.shrink2(vec2(0.0, 3.0)), 8.0, Sort::Well);
     let font = Kit::new(ui, theme).font(12.0);
     field(ui, rect.shrink2(vec2(12.0, 6.0)), id, text, hint, font, theme).changed()
 }
@@ -139,15 +139,15 @@ impl App {
             }
             let wide = (rect.width() - 40.0) / SECTIONS.len() as f32;
             let tray = Rect::from_min_size(rect.min + vec2(18.0, 54.0), vec2(rect.width() - 36.0, 34.0));
-            kit.glass("sections", tray, 5, Sort::Well);
+            kit.glass("sections", tray, 10.0, Sort::Well);
             let section_at = |i: usize| Rect::from_min_size(tray.min + vec2(2.0 + i as f32 * wide, 2.0), vec2(wide, 30.0));
             let chosen = SECTIONS.iter().position(|(which, _)| which == section).unwrap_or(0);
             // Moves along with the panel while that slides in.
             if come < 1.0 - 1e-3 {
-                kit.glass("section still", section_at(chosen), 4, Sort::Gel(theme.accent, 0.35));
+                kit.glass("section still", section_at(chosen), 8.0, Sort::Gel(theme.accent, 0.35));
             }
             let place = (come >= 1.0 - 1e-3).then(|| section_at(chosen));
-            ui.painter().add(kit.drop("section", place, 4, Sort::Gel(theme.accent, 0.35)));
+            ui.painter().add(kit.drop("section", place, 8.0, Sort::Gel(theme.accent, 0.35)));
             for (i, (which, words)) in SECTIONS.into_iter().enumerate() {
                 let response = kit.hit(section_at(i), ("section", words));
                 let near = *section == which || response.hovered();
@@ -217,19 +217,19 @@ impl App {
             let card = Rect::from_min_size(corner, size);
             let colors = Theme::named(scheme.name);
             let response = kit.hit(card, ("scheme", i));
-            kit.pen.fill(card, 4, colors.background);
+            kit.pen.fill(card, 10.0, colors.background);
             let on = self.config.scheme == scheme.name;
             let edge = if on {
                 theme.accent
             } else {
                 mix(theme.line, theme.text, 0.5 * kit.ease(("scheme hover", i), response.hovered()))
             };
-            kit.pen.outline(card, 4, edge);
+            kit.pen.outline(card, 10.0, edge);
             kit.pen.text_within(card.min + vec2(10.0, 17.0), size.x - 20.0, scheme.name, kit.font(11.0), colors.text);
             for (k, color) in [colors.accent].into_iter().chain((1..7).map(|k| colors.ansi[k])).enumerate() {
                 let wide = if k == 0 { 20.0 } else { 10.0 };
                 let x = if k == 0 { 0.0 } else { 12.0 + k as f32 * 12.0 };
-                kit.pen.fill(Rect::from_min_size(card.min + vec2(10.0 + x, 34.0), vec2(wide, 10.0)), 0, color);
+                kit.pen.fill(Rect::from_min_size(card.min + vec2(10.0 + x, 34.0), vec2(wide, 10.0)), 3.0, color);
             }
             if response.clicked() {
                 self.config.scheme = scheme.name.into();
@@ -286,6 +286,7 @@ impl App {
         slider(ui, theme, "Lines to keep", &mut lines, 1000.0..=100_000.0, 1000.0, "");
         self.config.scrollback = lines as usize;
         choice(ui, theme, "When a program rings the bell", &mut self.config.bell, Bell::ALL);
+        toggle(ui, theme, "Show Veloci's name in new tabs", &mut self.config.greeting);
         title(ui, theme, "Milo's ears");
         toggle(ui, theme, "Follow what commands do", &mut self.config.shell_integration);
         note(
@@ -315,9 +316,9 @@ impl App {
             let response = kit.hit(body, ("shell row", index));
             let on = kit.ease(("shell row hover", index), response.hovered());
             if index == default {
-                kit.glass(("default", index), body, 4, Sort::Gel(theme.accent, 0.2));
+                kit.glass(("default", index), body, 8.0, Sort::Gel(theme.accent, 0.2));
             }
-            kit.pen.painter.add(kit.slab(("shell lens", index), body, 4, Sort::Lens, on));
+            kit.pen.painter.add(kit.slab(("shell lens", index), body, 8.0, Sort::Lens, on));
             let strength = if hidden { 0.4 } else { 1.0 };
             kit.pen.tile(body.left_center() + vec2(24.0, 0.0), profile.icon(), strength);
             kit.pen.text_within(

@@ -35,6 +35,8 @@ pub enum Lasting {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Short {
     Typing,
+    /// You stopped in the middle of a line.
+    Pausing,
     Erase,
     Wondering,
     Paste,
@@ -116,6 +118,20 @@ fn acts(cue: Cue) -> &'static [Act] {
                     ]
                 }
             }
+            Short::Pausing => {
+                const {
+                    &[
+                        act(Think),
+                        act(Puzzled),
+                        act(Coffee),
+                        act(Stretch),
+                        worn(Think, Graduate),
+                        worn(Idle, Shades),
+                        act(Wave),
+                        worn(Read, Glasses),
+                    ]
+                }
+            }
             Short::Erase => const { &[act(Sweep), act(Shock), worn(Sweep, Cap), act(Puzzled)] },
             Short::Wondering => const { &[act(Puzzled), worn(Puzzled, Detective), worn(Think, Graduate)] },
             Short::Paste => const { &[act(Read), worn(Read, Glasses), worn(Test, Detective), act(Shock)] },
@@ -181,13 +197,14 @@ fn acts(cue: Cue) -> &'static [Act] {
 impl Short {
     fn lasts(self) -> Duration {
         Duration::from_millis(match self {
-            Short::Typing => 1000,
+            Short::Typing => 1100,
             Short::Erase | Short::Wondering => 1500,
             Short::Awake => 1700,
             Short::Paste | Short::Send | Short::Stopped | Short::Petted | Short::Bell | Short::Goodbye => 1900,
             Short::Hello | Short::Dizzy => 2200,
             Short::Done => 2600,
             Short::Alone => 3400,
+            Short::Pausing => 3200,
             Short::Failed => 3600,
         })
     }
@@ -351,8 +368,13 @@ impl Actor {
                 self.part = self.bags.pick(Cue::Lasting(lasting));
             }
         }
-        if self.moment.is_some_and(|(_, _, until)| now >= until) {
+        if let Some((_, what, until)) = self.moment
+            && now >= until
+        {
             self.moment = None;
+            if what == Short::Typing && lasting == Lasting::Idle {
+                self.moment = Some((self.bags.pick(Cue::Short(Short::Pausing)), Short::Pausing, now + Short::Pausing.lasts()));
+            }
         }
         self.moment.map_or(self.part, |(act, ..)| act)
     }

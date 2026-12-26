@@ -219,32 +219,62 @@ $safe = $line.Replace('\\', '\\\\').Replace([string][char]10, '\\x0a').Replace('
 [Console]::Write($e + ']633;E;' + $safe + $b + $e + ']133;C' + $b) }; \
 $line } }";
 
+/// Stands for the name at the top of a new tab. `view.rs` draws the name three
+/// lines tall wherever this sign is, so it scrolls along with everything else.
+/// The sign is from the part of Unicode that is free for anyone's use.
+pub const NAME_SIGN: char = '\u{e9f0}';
+
+/// Prints that sign, and next to it a few facts, in PowerShell.
+const POWERSHELL_GREETING: &str = "\
+& { $wide = try { $Host.UI.RawUI.WindowSize.Width } catch { 80 }; \
+$v = $PSVersionTable.PSVersion; $os = [Environment]::OSVersion; \
+$facts = @(@('shell', ('PowerShell ' + $v.Major + '.' + $v.Minor)), \
+@('system', $(if ($os.Platform -ne 'Win32NT') { [string]$os.Platform } \
+elseif ($os.Version.Build -ge 22000) { 'Windows 11' } else { 'Windows 10' })), \
+@('today', (Get-Date).ToString('dddd d MMMM'))); \
+0..2 | ForEach-Object { \
+$sign = if ($_ -eq 0) { [string][char]0xE9F0 } else { ' ' }; \
+if ($wide -lt 60) { Write-Host $sign } else { \
+Write-Host ($sign + (' ' * 24) + $facts[$_][0].PadRight(9)) -NoNewline -ForegroundColor DarkGray; \
+Write-Host $facts[$_][1] } }; \
+Write-Host '' }; ";
+
+/// The same for bash, before the first prompt only. What bash starts inherits
+/// the mark, so a bash inside bash doesn't greet you again.
+const BASH_GREETING: &str = r#"if [ -z "$VELOCI_GREETED" ]; then export VELOCI_GREETED=1; __veloci_line() { if [ "${COLUMNS:-80}" -lt 60 ]; then printf '%b\n' "$1"; else printf '%b%24s\033[90m%-9s\033[0m%s\n' "$1" '' "$2" "$3"; fi; }; __veloci_line '\0356\0247\0260' shell "Bash ${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}"; __veloci_line ' ' system "$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-$OSTYPE}")"; __veloci_line ' ' today "$(date '+%A %-d %B')"; echo; unset -f __veloci_line; fi; "#;
+
 /// Runs before each bash prompt: how the last command went, and the folder.
-const BASH_PROMPT: &str = r#"printf '\033]133;D;%s\007\033]7;file://%s%s\007\033]133;A\007' "$?" "$HOSTNAME" "$PWD""#;
+const BASH_PROMPT: &str = r#"printf '\033]133;D;%s\007\033]7;file://%s%s\007\033]133;A\007' "$__veloci_code" "$HOSTNAME" "$PWD""#;
 /// Bash prints this just before it runs a command.
 const BASH_BEFORE: &str = r"\e]633;E;$(HISTTIMEFORMAT= history 1 2>/dev/null)\a\e]133;C\a";
 /// Command Prompt can only change its prompt, so it can't tell exit codes.
 const CMD_PROMPT: &str = r"$e]133;D$e\$e]9;9;$P$e\$e]133;A$e\$P$G";
 
 /// Adds the marks to a shell that is about to start.
-pub fn hook(profile: &Profile, args: &mut Vec<String>, env: &mut HashMap<String, String>) {
+pub fn hook(profile: &Profile, args: &mut Vec<String>, env: &mut HashMap<String, String>, greet: bool) {
     match &profile.kind {
         Kind::PowerShell => {
+            let ours = if greet { format!("{POWERSHELL_GREETING}{POWERSHELL}") } else { POWERSHELL.to_owned() };
             // A profile may already run something first. Then ours goes after it.
             if let Some(at) = args.iter().position(|arg| arg.eq_ignore_ascii_case("-command")) {
                 if let Some(command) = args.get_mut(at + 1) {
                     command.push_str("; ");
-                    command.push_str(POWERSHELL);
+                    command.push_str(&ours);
                 }
             } else if !args.iter().any(|arg| arg.eq_ignore_ascii_case("-file")) {
-                args.extend(["-NoExit".into(), "-Command".into(), POWERSHELL.into()]);
+                args.extend(["-NoExit".into(), "-Command".into(), ours]);
             }
         }
         Kind::Cmd => {
             env.insert("PROMPT".into(), CMD_PROMPT.into());
+            if greet && args.is_empty() {
+                args.extend(["/k".into(), format!("echo {NAME_SIGN}&echo.&echo.&echo.")]);
+            }
         }
         Kind::Bash | Kind::Wsl(_) => {
-            env.insert("PROMPT_COMMAND".into(), BASH_PROMPT.into());
+            // Kept first, because everything after it changes `$?`.
+            let greeting = if greet { BASH_GREETING } else { "" };
+            env.insert("PROMPT_COMMAND".into(), format!("__veloci_code=$?; {greeting}{BASH_PROMPT}"));
             env.insert("PS0".into(), BASH_BEFORE.into());
             if matches!(profile.kind, Kind::Wsl(_)) {
                 // WSLENV names the variables that Windows hands to Linux.
@@ -306,8 +336,9 @@ mod tests {
 
     #[test]
     fn the_powershell_hook_survives_the_command_line() {
-        assert!(!POWERSHELL.contains('"'));
+        assert!(!POWERSHELL.contains('"') && !POWERSHELL_GREETING.contains('"'));
         // Windows allows 32,767 characters in all.
-        assert!(POWERSHELL.len() < 4000);
+        assert!(POWERSHELL.len() + POWERSHELL_GREETING.len() < 6000);
+        assert!(POWERSHELL_GREETING.contains(&format!("0x{:X}", NAME_SIGN as u32)));
     }
 }

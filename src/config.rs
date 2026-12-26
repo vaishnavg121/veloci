@@ -35,6 +35,10 @@ choices! { MiloSize { Big = "Big", Small = "Small", Off = "Hidden" } }
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    /// Counts redesigns, so that old settings files can be brought up to date.
+    /// Files from before there was a count start at 0.
+    #[serde(default)]
+    pub design: u32,
     /// Name of the shell that a new tab opens. Empty means the first one found.
     pub default_profile: String,
     /// Shells that you don't want in the list.
@@ -67,6 +71,8 @@ pub struct Config {
     pub warn_multiline_paste: bool,
     pub confirm_close: bool,
     pub shell_integration: bool,
+    /// Veloci's name and a few facts at the top of a new tab.
+    pub greeting: bool,
     pub restore_tabs: bool,
     pub bell: Bell,
     pub always_on_top: bool,
@@ -89,11 +95,15 @@ pub struct CustomProfile {
     pub folder: String,
 }
 
+pub const FONT: &str = "JetBrains Mono";
 pub const PIXEL_FONT: &str = "Departure Mono";
+
+const DESIGN: u32 = 1;
 
 impl Default for Config {
     fn default() -> Self {
         Self {
+            design: DESIGN,
             default_profile: String::new(),
             hidden_profiles: Vec::new(),
             scheme: "Milo".into(),
@@ -106,7 +116,7 @@ impl Default for Config {
             scenery: 30.0,
             motion: Motion::Full,
             milo: MiloSize::Big,
-            font: PIXEL_FONT.into(),
+            font: FONT.into(),
             font_size: 14.0,
             line_height: 1.2,
             padding: 12.0,
@@ -118,6 +128,7 @@ impl Default for Config {
             warn_multiline_paste: true,
             confirm_close: true,
             shell_integration: true,
+            greeting: true,
             restore_tabs: true,
             bell: Bell::Flash,
             always_on_top: false,
@@ -132,6 +143,11 @@ impl Default for Config {
 impl Config {
     /// Puts numbers from a hand-edited file back into a range that works.
     fn tidy(mut self) -> Self {
+        // The pixel font used to be the standard one, and was saved as such.
+        if self.design < DESIGN && self.font == PIXEL_FONT {
+            self.font = FONT.into();
+        }
+        self.design = DESIGN;
         // "Nothing" used to be a choice of its own.
         if self.backdrop == Backdrop::Plain {
             (self.background, self.backdrop) = (false, Backdrop::Landscape);

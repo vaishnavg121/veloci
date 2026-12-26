@@ -22,10 +22,6 @@ pub struct World {
     pub rain: bool,
     /// Milo is asleep: more stars, and the fire is out.
     pub night: bool,
-    /// Where the moon or the sun stands, from 0 to 1.
-    pub way: f32,
-    /// How much of the moon is lit.
-    pub lit: f32,
 }
 
 /// Rows of ground under Milo's feet.
@@ -52,9 +48,19 @@ impl Canvas {
         for row in y.max(0)..(y + h).min(height) {
             for column in x.max(0)..(x + w).min(width) {
                 let pixel = &mut self.pixels[(row * width + column) as usize];
-                *pixel = if alpha >= 1.0 { color } else { mix(*pixel, color, alpha) };
+                *pixel = if alpha >= 1.0 { color } else { over(*pixel, color, alpha) };
             }
         }
+    }
+
+    /// The same picture on a plain colour, for where it is see-through.
+    fn on(&self, color: Color32) -> Self {
+        let solid = |pixel: &Color32| {
+            let left = 1.0 - pixel.a() as f32 / 255.0;
+            let mixed = |top: u8, under: u8| (top as f32 + under as f32 * left).round().min(255.0) as u8;
+            Color32::from_rgb(mixed(pixel.r(), color.r()), mixed(pixel.g(), color.g()), mixed(pixel.b(), color.b()))
+        };
+        Self { size: self.size, pixels: self.pixels.iter().map(solid).collect() }
     }
 
     /// Averages each pixel with its neighbours, twice. That is close to the
@@ -85,6 +91,13 @@ impl Canvas {
     }
 }
 
+/// `color` over a pixel that may be see-through itself.
+fn over(under: Color32, color: Color32, alpha: f32) -> Color32 {
+    let [r, g, b, a] = under.to_array();
+    let mixed = |top: u8, under: u8| (top as f32 * alpha + under as f32 * (1.0 - alpha)).round() as u8;
+    Color32::from_rgba_premultiplied(mixed(color.r(), r), mixed(color.g(), g), mixed(color.b(), b), mixed(255, a))
+}
+
 /// The same scattered number for the same `i`, from 0 to `n`.
 fn strewn(i: i32, n: i32) -> i32 {
     let v = (i as f32 * 127.1 + 3.7).sin() * 43_758.547;
@@ -103,69 +116,31 @@ fn landscape(c: &mut Canvas, world: &World, theme: &Theme, beat: i32) {
     let edge = base(58.0);
     let gold = hex(0xf0bd4a);
 
-    // The sky, a little lighter towards the horizon.
-    for y in 0..h {
-        let t = (y as f32 / ground.max(1) as f32 * 12.0).floor() / 12.0;
-        let sky = if day {
-            mix(theme.background, theme.third, 0.34 - t * 0.24)
-        } else {
-            mix(theme.background, mix(theme.third, hex(0x5a6ad0), 0.45), 0.1 + t * 0.34)
-        };
-        c.fill(sky, 0, y, w, 1);
-    }
-    if !world.rain {
-        let glow = if day { hex(0xf2a48f) } else { hex(0xe98f5a) };
-        for i in 0..6 {
-            c.blend(glow, 0.04 + i as f32 * 0.035, 0, ground - 92 + i * 10, w, 10);
-        }
-    }
-
-    let stars = if day {
-        0
-    } else if world.rain {
-        8
-    } else if world.night {
-        90
-    } else {
-        45
+    // No sky: that is the glass itself, and your desktop behind it. Only a few
+    // stars, more of them while Milo sleeps.
+    let stars = match () {
+        _ if day || world.rain => 0,
+        _ if world.night => 70,
+        _ => 26,
     };
     for i in 0..stars {
         // Each star goes out for a moment now and then.
         if (beat + i * 7) % 60 > 4 {
-            c.fill(mix(theme.background, theme.muted, 0.75), strewn(i, w), 2 + strewn(i + 500, h * 2 / 3), 1, 1);
+            let y = strewn(i + 500, ground);
+            c.blend(theme.muted, 0.12 + 0.3 * y as f32 / ground.max(1) as f32, strewn(i, w), y, 1, 1);
         }
     }
-    if !world.rain {
-        let light = if day { gold } else { mix(theme.milo.belly, theme.background, 0.3) };
-        // In the right half, where there is seldom any text.
-        let mx = (w as f32 * (0.55 + 0.38 * world.way)) as i32;
-        let my = 44 - ((std::f32::consts::PI * (0.2 + world.way * 0.6)).sin() * 14.0) as i32;
-        // The dark part of the moon slides in as you scroll back through the output.
-        let slide = 6.0 + world.lit * 16.0;
-        for (reach, alpha) in [(26, 0.05), (19, 0.07), (13, 0.1)] {
-            disc(c, light, alpha, mx, my, reach);
-        }
-        for y in -9..10 {
-            for x in -9..10 {
-                let shadow = (x as f32 + slide * 0.95).powi(2) + (y as f32 - slide * 0.4).powi(2) < 90.0;
-                if x * x + y * y < 84 && (day || !shadow) {
-                    c.fill(light, mx + x, my + y, 1, 1);
-                }
-            }
-        }
-    }
-    let cloud = if day { Color32::WHITE } else { base(15.0) };
-    for i in 0..if world.rain { 7 } else { 3 } {
-        let x = (i * 71 + 20 + (beat as f32 * (0.05 + i as f32 * 0.02)) as i32) % (w + 40) - 30;
-        let y = 14 + (i * 17) % 30;
-        c.fill(cloud, x + 4, y - 3, 11, 3);
-        c.fill(cloud, x, y, 22, 4);
-    }
-
+    // Hills like mist: they come out of the glass and get denser downwards.
     for x in 0..w {
         let wave = |length: f32, shift: f32, tall: f32| ((x as f32 / length + shift).sin() * tall) as i32;
-        c.fill(far, x, ground - 46 - wave(29.0, 0.0, 9.0), 1, 60);
-        c.fill(middle, x, ground - 24 - wave(37.0, 2.0, 6.0), 1, 40);
+        for (color, top, dense) in
+            [(far, ground - 40 - wave(29.0, 0.0, 7.0), 0.5), (middle, ground - 22 - wave(37.0, 2.0, 5.0), 0.8)]
+        {
+            for y in top.max(0)..ground {
+                let part = (y - top + 2) as f32 / (ground - top + 2) as f32;
+                c.blend(color, dense * part, x, y, 1, 1);
+            }
+        }
     }
     for i in 0..w / 26 + 1 {
         let x = i * 26 + 1 + strewn(i + 90, 8);
@@ -195,8 +170,11 @@ fn landscape(c: &mut Canvas, world: &World, theme: &Theme, beat: i32) {
     }
     if world.rain {
         let drop = if day { hex(0x8fb4cf) } else { hex(0x58758a) };
-        for i in 0..w / 3 {
-            c.blend(drop, 0.6, (i * 37 + beat) % w, (i * 23 + beat * 5) % ground.max(1), 1, 3);
+        // Only down here, and fainter further up, so that none falls on the text.
+        let from = (ground - 78).max(0);
+        for i in 0..w / 4 {
+            let y = (strewn(i + 700, 78) + beat * (4 + i % 3)) % 78;
+            c.blend(drop, 0.65 * y as f32 / 78.0, (strewn(i + 40, w) + beat) % w, from + y, 1, 3);
         }
     }
 }
@@ -416,7 +394,7 @@ impl Scenery {
         let world = if kind == Backdrop::Landscape {
             world
         } else {
-            World { way: 0.0, lit: 0.0, built: 0, building: false, testing: false, rain: false, night: false }
+            World { built: 0, building: false, testing: false, rain: false, night: false }
         };
         let key = (world, beat, grid, theme.background, theme.accent, kind, pixelate, path.to_owned());
         if self.drawn.as_ref() == Some(&key) {
@@ -438,7 +416,7 @@ impl Scenery {
                 None => *slot = Some(ctx.load_texture(name, image, options)),
             }
         };
-        set(&mut self.frost, "frost", canvas.blurred(3), TextureOptions::LINEAR);
+        set(&mut self.frost, "frost", canvas.on(theme.background).blurred(3), TextureOptions::LINEAR);
         set(&mut self.sharp, "backdrop", canvas.pixels, TextureOptions::NEAREST);
         if let Some(Picture { image: Ok(image), texture, .. }) = &mut self.picture
             && !pixelate
@@ -487,17 +465,22 @@ mod tests {
     use super::*;
 
     fn world() -> World {
-        World { built: 4, building: true, testing: false, rain: false, night: false, way: 0.5, lit: 1.0 }
+        World { built: 4, building: true, testing: false, rain: false, night: false }
     }
 
     #[test]
-    fn the_landscape_fills_every_pixel() {
+    fn the_ground_is_solid_and_the_sky_is_glass() {
         for name in ["Milo", "One Half Light"] {
             for world in [world(), World { rain: true, testing: true, built: 500, ..world() }] {
                 for size in [[8, 8], [400, 200]] {
                     let mut canvas = Canvas::new(size);
                     landscape(&mut canvas, &world, &Theme::named(name), 1234);
-                    assert!(canvas.pixels.iter().all(|c| c.a() == 255));
+                    let [w, h] = size;
+                    assert!(canvas.pixels[w * (h - GROUND as usize)..].iter().all(|c| c.a() == 255));
+                    if h > 100 {
+                        let clear = canvas.pixels[..w * 60].iter().filter(|c| c.a() == 0).count();
+                        assert!(clear > w * 50);
+                    }
                 }
             }
         }

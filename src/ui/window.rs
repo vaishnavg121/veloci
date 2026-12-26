@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::grid::Scroll;
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, IconData, Id, Painter, PointerButton, Pos2, Rect, ResizeDirection, Sense, Ui,
     ViewportCommand, pos2, vec2,
@@ -16,26 +16,27 @@ use eframe::egui::{
 use super::backdrop::{GROUND, World};
 use super::glass::{RIPPLE, Room, SWEEP, Sort};
 use super::icons;
-use super::pixel::{Kit, Pen, Tip, art_pixel, tip};
+use super::kit::{Kit, Pen, Tip, art_pixel, heading, tip};
 use crate::actions::Action;
 use crate::app::{App, Overlay, Pane, duration_words};
 use crate::config::{Backdrop, MiloSize, Motion};
 use crate::milo::mood::{Act, Lasting, Short};
 use crate::milo::sprite::{self, HEIGHT, Move, WIDTH, pose};
+use crate::milo::walk::{Gait, Whim};
 use crate::panes::PaneId;
 use crate::theme::{Theme, fade, hex, mix};
 use crate::{platform, view};
 
 /// Height of the bar.
-const TOP: f32 = 54.0;
-/// Corner size of panels, in art pixels.
-pub const ROUND: usize = 6;
+const TOP: f32 = 60.0;
+/// Corner size of panels.
+pub const ROUND: f32 = 14.0;
 /// How close to the window's edge counts as grabbing it to resize.
 const GRIP: f32 = 5.0;
 /// The widest and the narrowest a tab gets.
 const WIDE: f32 = 200.0;
 const NARROW: f32 = 44.0;
-/// Space around the bar's islands and between them, and a button's width.
+/// Space around the bar, and a button's width.
 const EDGE: f32 = 8.0;
 const GAP: f32 = 8.0;
 const CELL: f32 = 34.0;
@@ -52,41 +53,6 @@ pub struct Layout {
     pub stage: Rect,
     /// An art pixel of the landscape and of Milo.
     pub px: f32,
-}
-
-/// Milo's way across the stage.
-#[derive(Default)]
-pub struct Walk {
-    /// From 0 (left) to 1 (right). Empty until he first shows up.
-    at: Option<f32>,
-    pub moving: bool,
-    leftwards: bool,
-    /// Distance covered on this walk, for the hops.
-    gone: f32,
-}
-
-impl Walk {
-    /// Moves towards a place on a stage of this width. Returns his height above
-    /// the ground, because a small dinosaur gets around in hops.
-    fn step(&mut self, target: f32, width: f32, seconds: f32, still: bool) -> f32 {
-        const SPEED: f32 = 230.0;
-        const HOP: f32 = 74.0;
-        let at = self.at.get_or_insert(target);
-        let left = (target - *at) * width;
-        if still || left.abs() < 2.0 {
-            *at = if still { target } else { *at };
-            (self.moving, self.gone) = (false, 0.0);
-            return 0.0;
-        }
-        let step = (SPEED * seconds).min(left.abs());
-        *at += step * left.signum() / width.max(1.0);
-        self.gone += step;
-        (self.moving, self.leftwards) = (true, left < 0.0);
-        // The last hop ends where he stops.
-        let hops = ((self.gone + left.abs() - step) / HOP).round().max(1.0);
-        let phase = self.gone / (self.gone + left.abs() - step) * hops;
-        (phase.fract() * std::f32::consts::PI).sin() * 22.0
-    }
 }
 
 impl App {
@@ -112,10 +78,6 @@ impl App {
             ui.ctx().animate_bool_with_time(Id::unique("background"), self.config.background, if still { 0.0 } else { 0.4 });
         let kind = self.behind();
         let around = self.around();
-        let clock = platform::now();
-        let hours = clock.hour as f32 + clock.minute as f32 / 60.0;
-        // The moon is highest at midnight, and the sun at noon.
-        let way = if self.theme.light { hours / 24.0 } else { ((hours + 12.0) % 24.0) / 24.0 };
         let asleep = self.milo.asleep(self.now);
         let world = World {
             built: self.built,
@@ -123,13 +85,6 @@ impl App {
             testing: matches!(around, Lasting::Testing),
             rain: self.rain,
             night: asleep,
-            way,
-            lit: self.focused().and_then(Pane::session).map_or(1.0, |session| {
-                let term = session.term.lock();
-                let (back, history) = (term.grid().display_offset() as f32, term.history_size() as f32);
-                // The square root makes the first few screens of scrolling easy to see.
-                if history == 0.0 { 1.0 } else { 1.0 - (back / history).sqrt() }
-            }),
         };
         let pace = match self.config.motion {
             Motion::Off => u128::MAX,
@@ -157,7 +112,7 @@ impl App {
         let t = &self.theme;
         let through = config.glass / 100.0 * if t.light { 0.38 } else { 0.75 };
         let plain = mix(t.background, Color32::BLACK, if kind != Backdrop::Plain || t.light { 0.0 } else { 0.2 });
-        pen.fill(scene, 0, fade(plain, 1.0 - through));
+        pen.fill(scene, 0.0, fade(plain, 1.0 - through));
         if let Some((texture, whole)) = self.scenery.sharp(scene, layout.px, kind, config.pixelate_picture) {
             self.paint_scene(ui, layout, texture, whole);
         }
@@ -179,19 +134,22 @@ impl App {
             line(2.0, 1.0, mix(self.theme.background, body, 0.58));
             line(3.0, GROUND as f32 - 3.0, mix(self.theme.background, body, 0.33));
         }
-        // The window is one thick piece of glass. The scenery bends at its edge.
-        Kit::new(ui, &self.theme).glass("window", scene, 0, Sort::Frame);
     }
 
     /// Lays the scenery over the glass, faint enough to stay behind the text.
     /// Towards the ground, where Milo lives and no text comes, it gets stronger.
     fn paint_scene(&self, ui: &Ui, layout: &Layout, texture: egui::TextureId, whole: Rect) {
         let shown = self.config.scenery / 100.0 * self.scene;
-        let color = |shown: f32| Color32::from_white_alpha((shown * 255.0) as u8);
-        // Even at 100 it stays see-through, or text would be hard to read.
-        let (behind_text, ground) = (color(shown * 0.7), color((shown * 1.7).min(0.92)));
+        let color = |shown: f32| Color32::from_white_alpha((shown.min(1.0) * 255.0) as u8);
         let window = layout.window;
-        let turn = if layout.stage.height() > 0.0 { layout.stage.top() - 90.0 } else { window.bottom() };
+        // The landscape is see-through where there is nothing. A picture isn't,
+        // so it has to stay fainter behind the text.
+        let (top, ground) = match self.behind() {
+            Backdrop::Picture => (color(shown * 0.6), color((shown * 1.5).min(0.92))),
+            _ => (color(shown * 1.2), color((shown * 3.2).min(0.96))),
+        };
+        let behind_text = top;
+        let turn = if layout.stage.height() > 0.0 { layout.stage.top() - 110.0 } else { window.bottom() };
         let mut mesh = egui::Mesh::with_texture(texture);
         let lines =
             [(window.top(), behind_text), (turn, behind_text), (layout.stage.top().max(turn), ground), (window.bottom(), ground)];
@@ -276,7 +234,7 @@ impl App {
         let top = if below + size.y > window.bottom() { tip.beside.top() - 8.0 - size.y } else { below };
         let left = (tip.beside.center().x - size.x / 2.0).min(window.right() - size.x).max(window.left());
         let rect = Rect::from_min_size(pos2(left, top), size);
-        kit.glass("tip", rect, 4, Sort::Bubble);
+        kit.glass("tip", rect, 8.0, Sort::Bubble);
         kit.pen.painter.galley(rect.min + vec2(11.0, 7.0), galley, self.theme.text);
     }
 
@@ -291,9 +249,9 @@ impl App {
         let kit = Kit::new(ui, &theme);
         let Some(session) = self.panes.get(&id).and_then(Pane::session) else { return };
         if let Some(progress) = session.progress {
-            let inner = rect.shrink2(vec2(ROUND as f32 * kit.pen.px, 0.0));
-            let line = Rect::from_min_size(inner.min, vec2(inner.width() * progress as f32 / 100.0, 2.0 * kit.pen.px));
-            kit.pen.fill(line, 0, theme.accent);
+            let inner = rect.shrink2(vec2(ROUND, 0.0));
+            let line = Rect::from_min_size(inner.min, vec2(inner.width() * progress as f32 / 100.0, 2.0));
+            kit.pen.fill(line, 0.0, theme.accent);
         }
         let back = session.term.lock().grid().display_offset();
         if back > 0 {
@@ -303,12 +261,12 @@ impl App {
             let pill = Rect::from_min_size(rect.max - vec2(width + 12.0, 38.0), vec2(width, 26.0));
             let response = kit.hit(pill, ("back", id));
             tip(&response, "Go to the newest output");
-            kit.glass(("back glass", id), pill, 4, Sort::Bubble);
+            kit.glass(("back glass", id), pill, 8.0, Sort::Bubble);
             let on = kit.ease(("back hover", id), response.hovered());
-            kit.pen.painter.add(kit.slab(("back gel", id), pill, 4, Sort::Gel(theme.accent, 0.85), on));
+            kit.pen.painter.add(kit.slab(("back gel", id), pill, 8.0, Sort::Gel(theme.accent, 0.85), on));
             let ink = mix(theme.text, theme.on_accent, on);
             kit.pen.text(pill.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, words, kit.font(12.0), ink);
-            kit.pen.icon(pill.right_center() - vec2(17.0, 0.0), icons::DOWN, ink, ink);
+            kit.pen.icon(pill.right_center() - vec2(17.0, 0.0), icons::DOWN, 18.0, ink);
             if response.clicked() {
                 session.term.lock().scroll_display(Scroll::Bottom);
             }
@@ -345,54 +303,56 @@ impl App {
         self.stage(ui, layout);
     }
 
-    /// Islands of glass: Milo's face, your tabs, the tools, the clock and the
+    /// One strip of glass: the name, your tabs, the tools, the clock and the
     /// window's buttons.
     fn top_bar(&mut self, ui: &Ui, layout: &Layout) {
         let theme = self.theme.clone();
         let kit = Kit::new(ui, &theme);
-        let bar = Rect::from_min_max(layout.window.min, pos2(layout.window.right(), layout.hole.top()));
+        let window = layout.window;
+        self.drag_area(ui, Rect::from_min_max(window.min, pos2(window.right(), layout.hole.top())), "bar");
+        let bar = Rect::from_min_max(window.min + vec2(EDGE, EDGE), pos2(window.right() - EDGE, layout.hole.top() - 6.0));
+        kit.glass("bar glass", bar, ROUND, Sort::Bar);
         let middle = bar.center().y;
-        self.drag_area(ui, bar, "bar");
-        let island = |left: f32, right: f32| Rect::from_min_max(pos2(left, middle - 20.0), pos2(right, middle + 20.0));
+        let divider = |x: f32| {
+            kit.pen.fill(Rect::from_center_size(pos2(x, middle), vec2(kit.pen.px, 16.0)), 0.0, fade(theme.text, 0.12));
+        };
 
-        // His face opens the dashboard.
-        let logo = island(bar.left() + EDGE, bar.left() + EDGE + 48.0);
-        let response = kit.hit(logo, "logo");
-        tip(&response, &self.tip("Dashboard", Action::Dashboard));
-        kit.glass("logo glass", logo, ROUND, Sort::Bar);
-        let near = kit.ease("logo hover", response.hovered());
-        kit.pen.painter.add(kit.slab("logo lens", logo.shrink(4.0), 4, Sort::Lens, near));
-        let blink = (self.now - self.started).as_millis() / 110 % 40 == 39;
-        let down = if response.is_pointer_button_down_on() { kit.pen.px } else { 0.0 };
-        face(&kit.pen, logo.center() + vec2(0.0, down), if blink { 6 } else { 0 }, &theme);
-        if response.clicked() {
-            self.run(ui.ctx(), Action::Dashboard);
+        // The name opens the dashboard.
+        let mut left = bar.left() + 8.0;
+        if bar.width() > 620.0 {
+            let words = kit.pen.painter.layout_no_wrap(crate::APP_NAME.into(), heading(16.0), theme.text);
+            let name = Rect::from_min_max(pos2(left, bar.top() + 5.0), pos2(left + words.size().x + 20.0, bar.bottom() - 5.0));
+            let response = kit.hit(name, "name");
+            tip(&response, &self.tip("Dashboard", Action::Dashboard));
+            let near = kit.ease("name hover", response.hovered());
+            kit.pen.painter.add(kit.slab("name lens", name, 10.0, Sort::Lens, near));
+            let ink = mix(theme.accent, theme.text, 0.35 + 0.65 * near);
+            kit.pen.painter.galley_with_override_text_color(name.center() - words.size() / 2.0, words, ink);
+            if response.clicked() {
+                self.run(ui.ctx(), Action::Dashboard);
+            }
+            divider(name.right() + 6.0);
+            left = name.right() + 12.0;
         }
 
         let mut right = self.window_buttons(ui, &kit, bar);
+        divider(right - 6.0);
+        right -= 12.0;
         if bar.width() > 760.0 {
             let clock = platform::now();
             let time = format!("{:02}:{:02}", clock.hour, clock.minute);
-            let spot = island(right - GAP - 74.0, right - GAP);
-            kit.glass("clock glass", spot, ROUND, Sort::Bar);
+            let spot = Rect::from_min_max(pos2(right - 52.0, bar.top()), pos2(right, bar.bottom()));
             let response = kit.hit(spot, "clock");
             tip(&response, &clock.date);
-            let ink = mix(theme.muted, theme.text, kit.ease("clock hover", response.hovered()));
+            let ink = mix(theme.muted, theme.text, 0.25 + 0.75 * kit.ease("clock hover", response.hovered()));
             kit.pen.text(spot.center(), Align2::CENTER_CENTER, time, kit.font(13.0), ink);
             if response.clicked() {
                 self.run(ui.ctx(), Action::Dashboard);
             }
-            right = spot.left();
+            right = spot.left() - 2.0;
         }
-        let right = self.tools(ui, &kit, pos2(right - GAP, middle), bar.width() > 640.0);
-
-        // How wide the tabs are is known once they are drawn, so this keeps a
-        // place for the glass under them.
-        let under = ui.painter().add(egui::Shape::Noop);
-        let left = logo.right() + GAP;
-        let row = Rect::from_min_max(pos2(left + 4.0, bar.top()), pos2(right - 24.0, bar.bottom()));
-        let end = self.tab_row(ui, &kit, row);
-        ui.painter().set(under, kit.slab("tabs glass", island(left, end + 4.0), ROUND, Sort::Bar, 1.0));
+        let right = self.tools(ui, &kit, pos2(right, middle), bar.width() > 640.0);
+        self.tab_row(ui, &kit, Rect::from_min_max(pos2(left, bar.top()), pos2(right - 16.0, bar.bottom())));
     }
 
     /// Minimize, maximize and close. Returns where they start.
@@ -404,24 +364,22 @@ impl App {
             (words, middle, ViewportCommand::Maximized(!maximized)),
             ("Close", icons::CLOSE, ViewportCommand::Close),
         ];
-        let size = vec2(buttons.len() as f32 * CELL + 8.0, 40.0);
-        let all = Rect::from_center_size(pos2(bar.right() - EDGE - size.x / 2.0, bar.center().y), size);
-        kit.glass("window glass", all, ROUND, Sort::Bar);
+        let start = bar.right() - 6.0 - buttons.len() as f32 * CELL;
         let (drop, red) = (ui.painter().add(egui::Shape::Noop), ui.painter().add(egui::Shape::Noop));
         let (mut near, mut closing) = (None, None);
         for (i, (name, art, command)) in buttons.into_iter().enumerate() {
-            let rect = Rect::from_min_size(all.min + vec2(4.0 + i as f32 * CELL, 4.0), vec2(CELL, 32.0));
+            let rect = Rect::from_min_size(pos2(start + i as f32 * CELL, bar.center().y - 16.0), vec2(CELL, 32.0));
             let response = kit.bare_button(rect, name, art, "");
             if response.hovered() {
-                *(if i == 2 { &mut closing } else { &mut near }) = Some(rect);
+                *(if i == 2 { &mut closing } else { &mut near }) = Some(rect.shrink(1.0));
             }
             if response.clicked() {
                 ui.ctx().send_viewport_cmd(command);
             }
         }
-        ui.painter().set(drop, kit.drop("window drop", near, 4, Sort::Lens));
-        ui.painter().set(red, kit.drop("close drop", closing, 4, Sort::Gel(hex(0xd0454f), 0.8)));
-        all.left()
+        ui.painter().set(drop, kit.drop("window drop", near, 9.0, Sort::Lens));
+        ui.painter().set(red, kit.drop("close drop", closing, 9.0, Sort::Gel(hex(0xc94a52), 0.85)));
+        start
     }
 
     /// The buttons you use most, and signs for anything unusual. `at` is their
@@ -445,35 +403,32 @@ impl App {
             (true, false, icons::SETTINGS, "Settings", Some(Action::Settings)),
         ];
         let shown: Vec<_> = all.into_iter().filter(|button| button.0).collect();
-        let width = shown.len() as f32 * CELL + 8.0;
-        let island = Rect::from_min_size(pos2(at.x - width, at.y - 20.0), vec2(width, 40.0));
-        kit.glass("tools glass", island, ROUND, Sort::Bar);
+        let start = at.x - shown.len() as f32 * CELL;
         let drop = ui.painter().add(egui::Shape::Noop);
         let mut near = None;
         for (i, (_, sign, art, words, action)) in shown.into_iter().enumerate() {
-            let rect = Rect::from_min_size(island.min + vec2(4.0 + i as f32 * CELL, 4.0), vec2(CELL, 32.0));
+            let rect = Rect::from_min_size(pos2(start + i as f32 * CELL, at.y - 16.0), vec2(CELL, 32.0));
             let tip = action.map_or_else(|| words.to_owned(), |action| self.tip(words, action));
             let response = kit.bare_button(rect, words, art, &tip);
             if sign {
-                kit.pen.fill(Rect::from_center_size(rect.center_bottom() - vec2(0.0, 3.0), vec2(8.0, 2.0)), 0, kit.theme.warn);
+                kit.pen.painter.circle_filled(rect.right_top() + vec2(-8.0, 8.0), 2.5, kit.theme.warn);
             }
             if response.hovered() {
-                near = Some(rect);
+                near = Some(rect.shrink(1.0));
             }
             if let (true, Some(action)) = (response.clicked(), action) {
                 self.run(ui.ctx(), action);
             }
         }
-        ui.painter().set(drop, kit.drop("tools drop", near, 4, Sort::Lens));
-        island.left()
+        ui.painter().set(drop, kit.drop("tools drop", near, 9.0, Sort::Lens));
+        start
     }
 
     /// Where you are, on small pieces of glass near the ground: the folder, the
     /// git branch, and how the last command went.
     fn status(&mut self, ui: &Ui, layout: &Layout) {
-        let around = self.around();
-        // The laboratory stands there while tests run.
-        let wanted = layout.stage.height() > 0.0 && layout.window.width() > 700.0 && around != Lasting::Testing;
+        self.free_until = layout.stage.right();
+        let wanted = layout.stage.height() > 0.0 && layout.window.width() > 700.0;
         let on = ui.ctx().animate_bool_with_time(ui.scope_id().with("status"), wanted, 0.2);
         let Some(folder) = self.focused().and_then(Pane::session).and_then(|session| session.folder.clone()) else { return };
         if on <= 0.01 {
@@ -497,26 +452,25 @@ impl App {
             let words = duration_words(done.took);
             pills.push((art, words, format!("{}\nClick for your latest commands", done.command), color));
         }
-        // The campfire stays free.
-        let mut x = layout.stage.left() + if self.behind() == Backdrop::Landscape { 52.0 * layout.px } else { 14.0 };
-        let end = layout.stage.left() + layout.stage.width() * 0.62;
-        for (i, (art, words, more, color)) in pills.into_iter().enumerate() {
+        let mut x = layout.stage.right() - 12.0;
+        let end = layout.stage.left() + layout.stage.width() * 0.5;
+        for (i, (art, words, more, color)) in pills.into_iter().enumerate().rev() {
             let words: String = if words.chars().count() > 30 { words.chars().take(29).chain(['…']).collect() } else { words };
             let galley = kit.pen.painter.layout_no_wrap(words.clone(), kit.font(12.0), theme.text);
-            let icon = 15.0 * kit.pen.fine;
-            let size = vec2(galley.size().x + icon + 30.0, 30.0);
-            let rect = Rect::from_min_size(pos2(x, layout.stage.bottom() - 10.0 - size.y), size);
-            if rect.right() > end {
+            let icon = 16.0;
+            let size = vec2(galley.size().x + icon + 26.0, 28.0);
+            let rect = Rect::from_min_size(pos2(x - size.x, layout.stage.bottom() - 12.0 - size.y), size);
+            if rect.left() < end {
                 break;
             }
             let response = kit.hit(rect, ("status", i));
             tip(&response, &more);
             let near = kit.ease(("status hover", i), response.hovered());
-            kit.pen.painter.add(kit.slab(("status glass", i), rect, ROUND, Sort::Bar, on));
-            kit.pen.painter.add(kit.slab(("status lens", i), rect.shrink(3.0), 4, Sort::Lens, near * on));
+            kit.pen.painter.add(kit.slab(("status glass", i), rect, 99.0, Sort::Bubble, on));
+            kit.pen.painter.add(kit.slab(("status lens", i), rect.shrink(2.0), 99.0, Sort::Lens, near * on));
             let ink = if matches!(art, icons::CHECK | icons::CROSS) { color } else { mix(theme.muted, theme.text, near) };
-            kit.pen.icon(rect.left_center() + vec2(12.0 + icon / 2.0, 0.0), art, fade(ink, on), fade(color, on));
-            let at = pos2(rect.left() + icon + 19.0, rect.center().y - galley.size().y / 2.0);
+            kit.pen.icon(rect.left_center() + vec2(9.0 + icon / 2.0, 0.0), art, icon, fade(ink, on));
+            let at = pos2(rect.left() + icon + 14.0, rect.center().y - galley.size().y / 2.0);
             kit.pen.painter.galley_with_override_text_color(at, galley, fade(mix(theme.muted, theme.text, 0.6 + 0.4 * near), on));
             if response.clicked() {
                 match i {
@@ -528,7 +482,8 @@ impl App {
                     self.say("Copied.", 1.5);
                 }
             }
-            x = rect.right() + GAP;
+            x = rect.left() - GAP;
+            self.free_until = x;
         }
     }
 
@@ -543,8 +498,7 @@ impl App {
         }
     }
 
-    fn tab_row(&mut self, ui: &Ui, kit: &Kit, row: Rect) -> f32 {
-        let theme = kit.theme;
+    fn tab_row(&mut self, ui: &Ui, kit: &Kit, row: Rect) {
         // Tabs get narrower as there are more of them, down to their icon. When
         // even that doesn't fit, a part of them shows, with the active one in it.
         let room = (row.width() - 76.0).max(NARROW);
@@ -565,10 +519,7 @@ impl App {
         };
         let (fast, slow) = (glide("front", 0.11), glide("back", 0.24));
         let mark = Rect::from_min_max(pos2(fast.min(slow), top), pos2(fast.max(slow) + wide - 4.0, top + 32.0));
-        kit.pen.painter.add(kit.slab("active tab", mark, 4, Sort::Lens, 1.0));
-        let line =
-            Rect::from_min_max(pos2(mark.left() + 10.0, mark.bottom() - kit.pen.px), pos2(mark.right() - 10.0, mark.bottom()));
-        kit.pen.fill(line, 0, theme.accent);
+        kit.pen.painter.add(kit.slab("active tab", mark, 10.0, Sort::Lens, 1.0));
 
         let mut moved = None;
         for index in first..last {
@@ -590,7 +541,6 @@ impl App {
             }
         }
         self.picker_at = end;
-        end + 68.0
     }
 
     fn tip(&self, words: &str, action: Action) -> String {
@@ -616,13 +566,13 @@ impl App {
         // Also true over the tab's own close button.
         let near = ui.rect_contains_pointer(cell) && self.overlay.is_none();
         if !active {
-            kit.pen.fill(cell, 4, fade(theme.text, 0.06 * kit.ease(("tab hover", index), near)));
+            kit.pen.fill(cell, 8.0, fade(theme.text, 0.06 * kit.ease(("tab hover", index), near)));
         }
         let center = pos2(cell.left() + if cell.width() < 70.0 { cell.width() / 2.0 } else { 20.0 }, cell.center().y);
         kit.pen.tile(center, icon, if active || near { 1.0 } else { 0.8 });
         if let Some(color) = color {
-            let line = Rect::from_min_size(cell.min + vec2(10.0, 0.0), vec2(cell.width() - 20.0, kit.pen.px));
-            kit.pen.fill(line, 0, theme.ansi[color as usize]);
+            let line = Rect::from_center_size(cell.center_bottom() - vec2(0.0, 1.5), vec2(cell.width().min(60.0) - 20.0, 2.0));
+            kit.pen.fill(line, 1.0, theme.ansi[color as usize]);
         }
         // A small light: working, or how it ended while you were away.
         let light = match unseen {
@@ -632,8 +582,8 @@ impl App {
         };
         if let Some(light) = light {
             let spot = Rect::from_center_size(center + vec2(13.0, 8.0), vec2(8.0, 8.0));
-            kit.pen.fill(spot.expand(2.0), 1, theme.surface);
-            kit.pen.fill(spot, 1, light);
+            kit.pen.fill(spot.expand(1.5), 9.0, theme.surface);
+            kit.pen.fill(spot, 9.0, light);
         }
         let closable = cell.width() > 120.0;
         if cell.width() >= 70.0 {
@@ -679,36 +629,35 @@ impl App {
         let act = self.milo.act(around, self.now);
         let stage = layout.stage;
         let size = vec2(WIDTH as f32, HEIGHT as f32) * layout.px;
-        let way = stage.width() - size.x - 24.0;
-        let seconds = ui.input(|input| input.stable_dt).min(0.05);
+        let way = (stage.width() - size.x - 24.0).max(1.0);
+        let seconds = ui.input(|input| input.stable_dt).min(0.1);
         let still = self.config.motion == Motion::Off;
-        // He goes to where the work is, and runs up and down with errands.
-        let turn = ((self.now - self.started).as_secs() / 7).is_multiple_of(2);
-        let target = match around {
-            Lasting::Idle | Lasting::Asking => 0.97,
-            Lasting::Sleeping => 1.0,
-            Lasting::Testing => 0.1,
-            Lasting::Building => 0.45,
-            Lasting::Reading => 0.8,
-            Lasting::Agent => 0.7,
-            Lasting::Remote => 0.6,
-            Lasting::Running | Lasting::Fetching => {
-                if turn {
-                    0.85
-                } else {
-                    0.35
-                }
-            }
-        };
-        let lift = self.walk.step(target, way, seconds, still);
-        let at = self.walk.at.unwrap_or(target);
+        self.lead_milo(ui, stage, way, size.x, around);
+        let lift = self.walk.step(way, seconds, still);
+        let at = self.walk.at.unwrap_or(0.5);
         let ground = stage.bottom() - GROUND as f32 * layout.px;
-        let snap = |v: f32| (v / layout.px).round() * layout.px;
-        let corner = pos2(stage.left() + 12.0 + snap(at * way), ground - (HEIGHT as f32 - 1.0) * layout.px - snap(lift));
+        // He moves by whole screen pixels, so that he stays sharp but glides.
+        let scale = ui.ctx().pixels_per_point();
+        let snap = |v: f32| (v * scale).round() / scale;
+        let corner = pos2(snap(stage.left() + 12.0 + at * way), snap(ground - (HEIGHT as f32 - 1.0) * layout.px - lift));
         let body = Rect::from_min_size(corner, size);
 
-        let frame = if still { sprite::STILL } else { ((self.now - self.started).as_millis() / 110) as usize };
-        let (act, flip): (Act, bool) = if self.walk.moving { ((Move::Run, act.1), self.walk.leftwards) } else { (act, false) };
+        let time = if still { sprite::STILL } else { ((self.now - self.started).as_millis() / 110) as usize };
+        let celebrates = matches!(self.milo.moment(), Some(Short::Done | Short::Petted));
+        let (act, frame): (Act, usize) = if self.walk.airborne() && !celebrates {
+            ((Move::Jump, act.1), time)
+        } else if self.walk.moving {
+            ((if self.walk.running() { Move::Run } else { Move::Walk }, act.1), self.walk.frame())
+        } else {
+            (act, time)
+        };
+        // Most acts have things in his hands or signs that only work one way.
+        let turns = matches!(act.0, Move::Idle | Move::Walk | Move::Run | Move::Jump | Move::Yay);
+        let flip = turns && self.walk.leftwards;
+        // A shadow on the ground, smaller while he is in the air.
+        let wide = size.x * 0.5 * (1.0 - lift / 90.0).max(0.3);
+        let under = Rect::from_center_size(pos2(corner.x + size.x * 0.47, ground + 1.5 * layout.px), vec2(wide, layout.px));
+        ui.painter().rect_filled(under, 2.0, fade(Color32::BLACK, 0.28));
         // He may jump out of the stage, in front of the panes.
         dinosaur(ui.painter(), corner, layout.px, act, frame, flip, &self.theme);
 
@@ -719,6 +668,7 @@ impl App {
         }
         if response.clicked() {
             self.milo.pet(self.now);
+            self.walk.leap(2);
             if self.milo.moment() == Some(Short::Dizzy) {
                 self.say("Whoa. Everything is spinning.", 2.5);
             }
@@ -731,6 +681,72 @@ impl App {
             } else {
                 self.speech_box(ui, layout, pos2(body.right() - 3.0 * layout.px, head), Align2::LEFT_CENTER, &words);
             }
+        }
+    }
+
+    /// Decides where Milo goes: to his work, along with your typing, after your
+    /// mouse, or wherever he likes.
+    fn lead_milo(&mut self, ui: &Ui, stage: Rect, way: f32, size: f32, around: Lasting) {
+        let spot = |x: f32| ((x - stage.left() - 12.0 - size / 2.0) / way).clamp(0.0, 1.0);
+        let at = self.walk.at.unwrap_or(0.5);
+        let turn = ((self.now - self.started).as_secs() / 4).is_multiple_of(2);
+        let work = match around {
+            Lasting::Idle => None,
+            Lasting::Sleeping => Some((0.16, Gait::Stroll)),
+            Lasting::Asking => Some((0.5, Gait::Run)),
+            Lasting::Testing => Some((0.1, Gait::Run)),
+            Lasting::Building => Some((0.45, Gait::Trot)),
+            Lasting::Reading => Some((0.35, Gait::Stroll)),
+            Lasting::Agent => Some((0.5, Gait::Stroll)),
+            Lasting::Remote => Some((0.6, Gait::Trot)),
+            Lasting::Running | Lasting::Fetching => Some((if turn { 0.62 } else { 0.25 }, Gait::Run)),
+        };
+        if let Some((goal, gait)) = work {
+            self.walk.head_for(goal, gait);
+            return;
+        }
+        // Your mouse, when it comes down to him.
+        let (pointer, quiet) = ui.input(|input| (input.pointer.latest_pos(), input.pointer.time_since_last_movement()));
+        if let Some(pointer) = pointer.filter(|p| stage.contains(*p) && quiet < 1.0 && self.overlay.is_none()) {
+            self.walk.put_off(self.now);
+            if (spot(pointer.x) - at).abs() * way > size * 0.6 {
+                self.walk.head_for(spot(pointer.x), Gait::Run);
+            }
+            return;
+        }
+        if self.milo.moment() == Some(Short::Typing) {
+            self.walk.put_off(self.now);
+            // He keeps up with the cursor, in short dashes.
+            let cursor = ui.ctx().output(|output| output.ime.map(|ime| ime.cursor_rect.center().x));
+            if let Some(goal) = cursor.map(spot) {
+                let far = (goal - at).abs() * way;
+                if far > 30.0 || self.walk.moving {
+                    self.walk.head_for(goal, if far > 260.0 { Gait::Run } else { Gait::Trot });
+                }
+            }
+            return;
+        }
+        if self.milo.moment().is_some() {
+            // One thing at a time.
+            self.walk.put_off(self.now);
+            if !self.walk.running() {
+                self.walk.stay();
+            }
+            return;
+        }
+        if self.milo.asleep(self.now) {
+            self.walk.head_for(0.16, Gait::Stroll);
+            return;
+        }
+        // Left alone, he wanders about, but not while you work elsewhere.
+        if self.config.motion != Motion::Full || !ui.input(|input| input.focused) {
+            return;
+        }
+        match self.walk.whim(self.now, spot(self.free_until - size / 2.0)) {
+            Some(Whim::Go(goal, gait)) => self.walk.head_for(goal, gait),
+            Some(Whim::Jump(times)) => self.walk.leap(times),
+            Some(Whim::Act) => self.milo.react(Short::Alone, self.now),
+            Some(Whim::Rest) | None => {}
         }
     }
 
@@ -763,17 +779,7 @@ impl App {
         job.wrap = egui::text::TextWrapping::truncate_at_width(layout.hole.width() * 0.6);
         let galley = kit.pen.painter.layout_job(job);
         let rect = align.anchor_size(at, galley.size() + vec2(24.0, 14.0));
-        kit.glass("bubble", rect, 4, Sort::Bubble);
-        // The little tail that points at him.
-        let px = kit.pen.px;
-        let side = if align == Align2::RIGHT_CENTER { 1.0 } else { -1.0 };
-        if align != Align2::CENTER_CENTER {
-            let edge = if side > 0.0 { rect.right() } else { rect.left() };
-            for (i, tall) in [5.0, 3.0, 1.0].into_iter().enumerate() {
-                let center = pos2(edge + side * px * (i as f32 + 0.5 - 1.0), rect.center().y);
-                kit.pen.fill(Rect::from_center_size(center, vec2(px, tall * px)), 0, fade(self.theme.text, 0.3));
-            }
-        }
+        kit.glass("bubble", rect, 8.0, Sort::Bubble);
         kit.pen.painter.galley(rect.min + vec2(12.0, 7.0), galley, self.theme.text);
     }
 }
@@ -823,15 +829,6 @@ pub fn dinosaur(painter: &Painter, corner: Pos2, px: f32, (action, look): Act, f
             }
         }
     }
-}
-
-/// His face alone, for small places.
-fn face(pen: &Pen, center: Pos2, frame: usize, theme: &Theme) {
-    let grid = pose(Move::Idle, frame, None);
-    let rows: Vec<String> =
-        (9..20).map(|y| String::from_utf8_lossy(&grid.0[y][8..24]).replace('s', if y > 17 { "." } else { "s" })).collect();
-    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
-    pen.art(center, pen.px, &rows, |letter| ink(letter, theme));
 }
 
 /// The icon in the taskbar and the title of the window.
@@ -960,18 +957,5 @@ mod tests {
         std::fs::write(folder.join(".git/HEAD"), "0123456789abcdef\n").unwrap();
         assert_eq!(branch_of(&inside.to_string_lossy()).as_deref(), Some("0123456"));
         std::fs::remove_dir_all(folder).unwrap();
-    }
-
-    #[test]
-    fn a_walk_ends_on_the_ground_at_its_goal() {
-        let mut walk = Walk::default();
-        walk.step(0.9, 800.0, 0.016, false);
-        let mut highest: f32 = 0.0;
-        for _ in 0..600 {
-            highest = highest.max(walk.step(0.1, 800.0, 0.016, false));
-        }
-        assert!(highest > 15.0);
-        assert!(!walk.moving);
-        assert!((walk.at.unwrap() - 0.1).abs() < 0.01);
     }
 }
