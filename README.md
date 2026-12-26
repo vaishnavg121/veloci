@@ -1,57 +1,92 @@
 # Nila
 
-A terminal for Windows with its own look, running real PowerShell. Written in Rust.
-
-The moon in the title bar is full while you're at the newest output and wanes as you scroll back. Click it to return.
+A pixel terminal for Windows with every shell you have, real glass, a quiet landscape behind your text, and Milo the dinosaur, who reacts to what happens. Written in Rust.
 
 ## Run it
 
-Double-click `nila.exe`. To open it in a folder, run `nila.exe C:\code`.
+Double-click `nila.exe`. `nila.exe C:\code` opens in a folder, and `nila.exe -p Ubuntu` opens a shell by name.
 
-It uses PowerShell 7 if you have it, and Windows PowerShell if not. To use another shell, set the `NILA_SHELL` environment variable to its full path.
+## Shells
+
+Nila finds these by itself: Windows PowerShell, PowerShell 7, Command Prompt, every Linux in WSL (such as Ubuntu), Git Bash, the Visual Studio prompts, and the servers in `~/.ssh/config`. Add your own in the settings file:
+
+```toml
+[[profiles]]
+name = "Python"
+command = "python -i"
+folder = 'C:\code'
+```
+
+## Keys
+
+The launcher (Ctrl+Shift+P) lists everything. These are the main ones:
+
+| Keys | Action |
+| --- | --- |
+| Ctrl+Shift+T, Ctrl+Shift+1 to 9 | New tab, new tab with that shell |
+| Ctrl+Shift+Space | List of shells |
+| Alt+Shift+D, Alt+Shift+Plus, Alt+Shift+Minus | Split the pane: automatically, right, down |
+| Alt+arrows, Alt+Shift+arrows | Go to a pane, move its edge |
+| Alt+Shift+Z | Show only this pane |
+| Ctrl+Tab, Ctrl+Alt+1 to 9 | Next tab, go to a tab |
+| Ctrl+Shift+W, Ctrl+Shift+Z | Close the pane, reopen the last tab |
+| Ctrl+Shift+F | Find in the output |
+| Ctrl+Comma, Ctrl+Shift+B | Settings, dashboard |
+| Ctrl+C, Ctrl+V | Copy the selection (or stop the command), paste |
+| Ctrl+click | Open a web address |
+| F11, Windows key + ` | Full screen, show or hide Nila from anywhere |
+
+Change any of them under `[keys]` in the settings file: `"ctrl+shift+m" = "zoom-pane"`.
+
+## Milo
+
+| What happens | What Milo does |
+| --- | --- |
+| You type, delete a lot, or type "?" | Types along, sweeps up, wonders |
+| A build, a test, a download or an AI agent runs | Builds, examines, delivers, or thinks |
+| A command took over 2 seconds and worked | Celebrates |
+| A command fails | Cries, and it starts to rain |
+| You press Ctrl+C | Salutes, or has a coffee |
+| A command in another tab ends | Tells you |
+| Nothing for 3 minutes | Falls asleep |
+| You click him | Is happy. Click five times fast and see. |
+
+Each command that works adds a floor to the town. The moon wanes as you scroll back.
 
 ## Build it yourself
 
 1. Install Rust: `winget install Rustlang.Rustup`
-2. Install the linker, which joins compiled code into an `.exe`. In the Visual Studio Build Tools installer, choose "Desktop development with C++".
-3. In this folder:
-
-| Command | What it does |
-| --- | --- |
-| `cargo run` | Compiles and starts a debug build. Use this while changing things. |
-| `cargo test` | Runs the tests. |
-| `cargo build --release` | Makes the fast version at `target\release\nila.exe`. |
-
-`Cargo.toml` lists the libraries. `Cargo.lock` pins their exact versions, so keep both in git.
+2. Install the linker, which joins compiled code into an `.exe`: in the Visual Studio Build Tools installer, choose "Desktop development with C++".
+3. In this folder, `cargo run` starts it, `cargo test` runs the tests, and `cargo build --release` makes the fast version in `target\release`.
 
 ## How it works
 
-    key press -> input.rs -> pseudoconsole -> PowerShell
-    screen    <- view.rs  <- grid of cells <- PowerShell's output
+    key press -> app.rs -> input.rs -> pseudoconsole -> shell
+    screen    <- view.rs <- grid of cells <- signals.rs <- shell's output
+                                               |
+                                               +-> Milo
 
-- A **pseudoconsole** (ConPTY) is a console with no window. Windows gives us two pipes: one to type into, one to read from.
-- PowerShell's output mixes text with **escape sequences**: short codes such as `ESC[31m`, which means "red from here on". The `alacritty_terminal` library reads them and updates the grid.
-- That happens on a **background thread**, so heavy output can't freeze the window. A lock makes sure only one thread uses the grid at a time.
-- `egui` redraws the window when the grid changes or you do something.
+- A **pseudoconsole** (ConPTY) is a console without a window. Windows gives us two pipes: one to type into, one to read from.
+- Output mixes text with **escape sequences**, such as `ESC[31m` for "red from here on". The `alacritty_terminal` library turns them into a grid.
+- **Shell integration** is how Milo knows things. Nila wraps the shell's prompt so that it also prints invisible marks: a command started, or it ended with this exit code. `signals.rs` picks them out of the output.
+- The **background** is drawn first, small and then enlarged into art pixels. A veil in the shell's own colour goes over it, thinner towards the ground, and the text comes last. Settings > Look > Strength sets how much shows through.
+- The **window** is see-through, and Windows 11 frosts your desktop behind it (acrylic). Settings > Look > Glass sets how much.
+- **Panels** are real glass: `src/ui/glass.rs` holds a shader, a small program for the graphics card. It copies what is on screen behind a panel, blurs it, bends it along the rounded edge and lets the edge shine towards your mouse.
 
 | File | Job |
 | --- | --- |
-| `src/theme.rs` | Every colour. Start here to change the look. |
-| `src/view.rs` | Draws the grid; handles shortcuts, selection and the mouse. |
-| `src/chrome.rs` | Title bar, moon, window buttons and edges. |
-| `src/session.rs` | Starts the shell and connects the two threads. |
-| `src/input.rs` | Turns keys into the bytes a shell expects. |
-| `src/boxdraw.rs` | Draws lines and blocks so that they join up. |
-| `src/main.rs` | Creates the window and ties it all together. |
+| `src/theme.rs` | Every colour. Copy a scheme in `SCHEMES` to make your own. |
+| `src/milo/sprite.rs` | Milo as letters, one for each pixel. |
+| `src/milo/mood.rs` | Which act follows what. `part_for` reads the command. |
+| `src/ui/` | The top bar, launcher, dashboard, settings and landscape. |
+| `src/app.rs` | Ties it together: tabs, keys, news from the shells. |
+| `src/panes.rs` | Tabs as trees of split panes. |
+| `src/profiles.rs` | Finds the shells. |
+| `src/signals.rs` | Shell integration. |
+| `src/session.rs`, `src/view.rs`, `src/input.rs`, `src/boxdraw.rs` | One terminal: running it, drawing it, typing into it. |
+| `src/platform.rs` | What only Windows can do. |
+| `src/actions.rs`, `src/config.rs` | Every action with its keys, and the settings. |
 
-## Shortcuts
+Settings are in `%APPDATA%\Nila\settings.toml`.
 
-| Keys | Action |
-| --- | --- |
-| Ctrl+C | Copy if text is selected, otherwise stop the running command |
-| Ctrl+V, or right-click with nothing selected | Paste |
-| Double-click, triple-click | Select a word, a line |
-| Shift+Page Up, Shift+Page Down | Scroll a page |
-| Ctrl+Shift+Home, Ctrl+Shift+End | Oldest, newest output |
-| Ctrl+Plus, Ctrl+Minus, Ctrl+0, Ctrl+wheel | Text size |
-| Shift while dragging | Select text in programs that use the mouse |
+The fonts Departure Mono (Helena Zhang) and Pixelify Sans (The Pixelify Sans Project Authors) are under the SIL Open Font License. Their licences are in `assets`.

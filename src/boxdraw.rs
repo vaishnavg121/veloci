@@ -87,14 +87,8 @@ pub fn draw(painter: &Painter, c: char, cell: Rect, color: Color32, pixel: f32) 
     let snap = |v: f32| (v / pixel).round() * pixel;
     let part = |x0: f32, y0: f32, x1: f32, y1: f32| {
         Rect::from_min_max(
-            pos2(
-                snap(cell.left() + x0 * cell.width()),
-                snap(cell.top() + y0 * cell.height()),
-            ),
-            pos2(
-                snap(cell.left() + x1 * cell.width()),
-                snap(cell.top() + y1 * cell.height()),
-            ),
+            pos2(snap(cell.left() + x0 * cell.width()), snap(cell.top() + y0 * cell.height())),
+            pos2(snap(cell.left() + x1 * cell.width()), snap(cell.top() + y1 * cell.height())),
         )
     };
     let fill = |rect: Rect| {
@@ -124,10 +118,7 @@ pub fn draw(painter: &Painter, c: char, cell: Rect, color: Color32, pixel: f32) 
 
     let thin = snap(cell.width() / 8.0).max(pixel);
     // Top left corner of the thin line crossing, on whole pixels so it's sharp.
-    let origin = pos2(
-        snap(cell.center().x - thin / 2.0),
-        snap(cell.center().y - thin / 2.0),
-    );
+    let origin = pos2(snap(cell.center().x - thin / 2.0), snap(cell.center().y - thin / 2.0));
     let middle = origin + vec2(thin, thin) / 2.0;
 
     if let Some([left, right, up, down]) = arms(c) {
@@ -136,39 +127,19 @@ pub fn draw(painter: &Painter, c: char, cell: Rect, color: Color32, pixel: f32) 
         let bar = |weight: u8| weight as f32 * thin / 2.0;
         if left > 0 {
             let h = bar(left);
-            fill(rect(
-                cell.left(),
-                middle.y - h,
-                middle.x + half,
-                middle.y + h,
-            ));
+            fill(rect(cell.left(), middle.y - h, middle.x + half, middle.y + h));
         }
         if right > 0 {
             let h = bar(right);
-            fill(rect(
-                middle.x - half,
-                middle.y - h,
-                cell.right(),
-                middle.y + h,
-            ));
+            fill(rect(middle.x - half, middle.y - h, cell.right(), middle.y + h));
         }
         if up > 0 {
             let h = bar(up);
-            fill(rect(
-                middle.x - h,
-                cell.top(),
-                middle.x + h,
-                middle.y + half,
-            ));
+            fill(rect(middle.x - h, cell.top(), middle.x + h, middle.y + half));
         }
         if down > 0 {
             let h = bar(down);
-            fill(rect(
-                middle.x - h,
-                middle.y - half,
-                middle.x + h,
-                cell.bottom(),
-            ));
+            fill(rect(middle.x - h, middle.y - half, middle.x + h, cell.bottom()));
         }
         return true;
     }

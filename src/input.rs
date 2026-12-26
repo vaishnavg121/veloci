@@ -79,11 +79,7 @@ pub fn encode_key(key: Key, mods: Modifiers, app_cursor: bool) -> Option<Vec<u8>
         _ => None,
     };
     if let Some(number) = number {
-        let text = if held > 1 {
-            format!("\x1b[{number};{held}~")
-        } else {
-            format!("\x1b[{number}~")
-        };
+        let text = if held > 1 { format!("\x1b[{number};{held}~") } else { format!("\x1b[{number}~") };
         return Some(text.into_bytes());
     }
 
@@ -112,33 +108,15 @@ pub fn encode_key(key: Key, mods: Modifiers, app_cursor: bool) -> Option<Vec<u8>
 pub fn encode_paste(text: &str, bracketed: bool) -> Vec<u8> {
     // Drop ESC, so that copied text can't smuggle in commands for the terminal
     // or fake the end marker.
-    let clean = text
-        .replace("\r\n", "\r")
-        .replace('\n', "\r")
-        .replace('\x1b', "");
-    if bracketed {
-        format!("\x1b[200~{clean}\x1b[201~").into_bytes()
-    } else {
-        clean.into_bytes()
-    }
+    let clean = text.replace("\r\n", "\r").replace('\n', "\r").replace('\x1b', "");
+    if bracketed { format!("\x1b[200~{clean}\x1b[201~").into_bytes() } else { clean.into_bytes() }
 }
 
 /// A mouse action, for programs that asked to hear about the mouse.
 /// `button` is 0 left, 1 middle, 2 right, 64 wheel up, 65 wheel down.
 /// `column` and `row` count from 0.
-pub fn encode_mouse(
-    button: u8,
-    mods: Modifiers,
-    motion: bool,
-    pressed: bool,
-    column: usize,
-    row: usize,
-) -> Vec<u8> {
-    let code = button
-        + 4 * mods.shift as u8
-        + 8 * mods.alt as u8
-        + 16 * mods.ctrl as u8
-        + 32 * motion as u8;
+pub fn encode_mouse(button: u8, mods: Modifiers, motion: bool, pressed: bool, column: usize, row: usize) -> Vec<u8> {
+    let code = button + 4 * mods.shift as u8 + 8 * mods.alt as u8 + 16 * mods.ctrl as u8 + 32 * motion as u8;
     let end = if pressed { 'M' } else { 'm' };
     format!("\x1b[<{code};{};{}{end}", column + 1, row + 1).into_bytes()
 }
@@ -168,10 +146,7 @@ mod tests {
     #[test]
     fn arrows() {
         assert_eq!(key(Key::ArrowUp, Modifiers::NONE).unwrap(), b"\x1b[A");
-        assert_eq!(
-            encode_key(Key::ArrowUp, Modifiers::NONE, true).unwrap(),
-            b"\x1bOA"
-        );
+        assert_eq!(encode_key(Key::ArrowUp, Modifiers::NONE, true).unwrap(), b"\x1bOA");
         assert_eq!(key(Key::ArrowLeft, Modifiers::CTRL).unwrap(), b"\x1b[1;5D");
     }
 
@@ -186,21 +161,12 @@ mod tests {
     #[test]
     fn paste_cannot_escape_its_brackets() {
         assert_eq!(encode_paste("a\r\nb\nc", false), b"a\rb\rc");
-        assert_eq!(
-            encode_paste("x\x1b[201~rm", true),
-            b"\x1b[200~x[201~rm\x1b[201~"
-        );
+        assert_eq!(encode_paste("x\x1b[201~rm", true), b"\x1b[200~x[201~rm\x1b[201~");
     }
 
     #[test]
     fn mouse() {
-        assert_eq!(
-            encode_mouse(0, Modifiers::NONE, false, true, 0, 0),
-            b"\x1b[<0;1;1M"
-        );
-        assert_eq!(
-            encode_mouse(65, Modifiers::NONE, false, true, 9, 4),
-            b"\x1b[<65;10;5M"
-        );
+        assert_eq!(encode_mouse(0, Modifiers::NONE, false, true, 0, 0), b"\x1b[<0;1;1M");
+        assert_eq!(encode_mouse(65, Modifiers::NONE, false, true, 9, 4), b"\x1b[<65;10;5M");
     }
 }

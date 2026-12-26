@@ -1,36 +1,60 @@
-//! Draws the grid of characters, and handles typing and the mouse over it.
-
-use std::sync::Arc;
+//! Draws one pane's grid of characters, and handles the mouse over it.
 
 use alacritty_terminal::event::WindowSize;
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::index::{Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
-use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::search::{Match, RegexIter, RegexSearch};
+use alacritty_terminal::term::{Term, TermMode};
 use alacritty_terminal::vte::ansi::CursorShape;
 use eframe::egui::epaint::text::VariationCoords;
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
-    Color32, Event, FontId, ImeEvent, Key, Modifiers, MouseWheelUnit, Painter, PointerButton, Pos2,
-    Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    Color32, CursorIcon, Event, FontId, Key, Modifiers, MouseWheelUnit, Painter, PointerButton, Pos2, Rect, Response, Sense,
+    Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 
-use crate::session::Session;
-use crate::{boxdraw, input, theme};
+use crate::config::{Config, PIXEL_FONT};
+use crate::session::{Listener, Session};
+use crate::theme::{Theme, from_rgb};
+use crate::ui::pixel::crisp;
+use crate::{boxdraw, input};
 
-const DEFAULT_FONT_SIZE: f32 = 14.0;
-/// Extra space between rows. 1.0 packs them as tightly as the font allows.
-const LINE_SPACING: f32 = 1.12;
+/// How the text looks, for every pane.
+pub struct Look<'a> {
+    pub theme: &'a Theme,
+    pub config: &'a Config,
+    /// The blinking cursor is in its visible half.
+    pub blink: bool,
+}
 
+/// What the mouse asked for, for the app to do.
+pub enum Ask {
+    Focus,
+    Copy,
+    Paste,
+    Open(String),
+    Zoom(f32),
+}
+
+/// What you are searching for in a pane.
+pub struct Search {
+    pub regex: RegexSearch,
+    pub current: Option<Match>,
+}
+
+/// A web address, up to a space or a sign that can't be part of one.
+const WEB_ADDRESS: &str = r#"https?://[^\x00-\x20\x7f"<>\^`{|}]+"#;
+
+#[derive(Default)]
 pub struct View {
-    font_size: f32,
     /// Wheel movement too small to be a whole line yet.
     wheel: f32,
     /// The mouse button and cell last reported to a program that tracks the mouse.
     held: Option<u8>,
     last_cell: (usize, usize),
-    clipboard: Option<arboard::Clipboard>,
+    links: Option<RegexSearch>,
 }
 
 /// Size of one character cell, plus what's needed to centre text in it.
@@ -40,189 +64,110 @@ struct Cell {
     letter_spacing: f32,
     text_top: f32,
     pixel: f32,
+    font_size: f32,
+    /// The font has one weight only.
+    single_weight: bool,
 }
 
 /// Text that shares one style, so it can be drawn in one go.
 struct Run {
+    row: usize,
     column: usize,
     text: String,
     color: Color32,
     flags: Flags,
 }
 
+/// How many columns and lines fit in `area`.
+pub fn fit(ui: &Ui, area: Rect, config: &Config) -> WindowSize {
+    let cell = measure(ui, config).size;
+    WindowSize {
+        num_cols: ((area.width() / cell.x) as u16).max(2),
+        num_lines: ((area.height() / cell.y) as u16).max(1),
+        cell_width: cell.x as u16,
+        cell_height: cell.y as u16,
+    }
+}
+
+/// Works out the cell size from the font, rounded to whole pixels so that every
+/// column and row is the same size on screen.
+fn measure(ui: &Ui, config: &Config) -> Cell {
+    let scale = ui.ctx().pixels_per_point();
+    let pixel = 1.0 / scale;
+    let font_size = if config.font == PIXEL_FONT { crisp(scale, config.font_size) } else { config.font_size };
+    let sample = ui.painter().layout_no_wrap("M".repeat(50), FontId::monospace(font_size), Color32::WHITE);
+    let advance = sample.size().x / 50.0;
+    let width = (advance / pixel).round().max(1.0) * pixel;
+    let height = (sample.size().y * config.line_height / pixel).round().max(1.0) * pixel;
+    Cell {
+        size: vec2(width, height),
+        letter_spacing: width - advance,
+        text_top: ((height - sample.size().y) / 2.0 / pixel).round() * pixel,
+        pixel,
+        font_size,
+        single_weight: config.font == PIXEL_FONT,
+    }
+}
+
 impl View {
-    pub fn new() -> Self {
-        Self {
-            font_size: DEFAULT_FONT_SIZE,
-            wheel: 0.0,
-            held: None,
-            last_cell: (0, 0),
-            clipboard: arboard::Clipboard::new().ok(),
-        }
-    }
-
-    pub fn show(&mut self, ui: &mut Ui, area: Rect, session: &Session, focused: bool) {
-        let cell = self.measure(ui);
-        session.resize(self.fit(ui, area));
-
+    #[allow(clippy::too_many_arguments)]
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        id: u64,
+        area: Rect,
+        hit: Rect,
+        session: &Session,
+        look: &Look,
+        focused: bool,
+        search: Option<&mut Search>,
+    ) -> Vec<Ask> {
+        let cell = measure(ui, look.config);
+        session.resize(fit(ui, area, look.config));
+        let mut asks = Vec::new();
         // Not focusable: otherwise Tab would move focus around the window
-        // instead of reaching the shell.
-        let response = ui.interact(area, ui.scope_id().with("grid"), Sense::CLICK | Sense::DRAG);
-        if focused {
-            self.keyboard(ui, session);
+        // instead of reaching the shell. `hit` is a little larger than the text,
+        // so that a drag may start in the margin.
+        let response = ui.interact(hit, ui.scope_id().with(("grid", id)), Sense::CLICK | Sense::DRAG);
+        if response.contains_pointer() && ui.input(|input| input.pointer.any_pressed()) {
+            asks.push(Ask::Focus);
         }
-        self.mouse(ui, &response, area, cell, session);
-        self.paint(ui, area, cell, session, focused);
-    }
-
-    /// How many columns and lines fit in `area`.
-    pub fn fit(&self, ui: &Ui, area: Rect) -> WindowSize {
-        let cell = self.measure(ui).size;
-        WindowSize {
-            num_cols: ((area.width() / cell.x) as u16).max(2),
-            num_lines: ((area.height() / cell.y) as u16).max(1),
-            cell_width: cell.x as u16,
-            cell_height: cell.y as u16,
-        }
-    }
-
-    pub fn copy_to_clipboard(&mut self, text: String) {
-        if let Some(clipboard) = &mut self.clipboard {
-            let _ = clipboard.set_text(text);
-        }
-    }
-
-    /// Works out the cell size from the font, rounded to whole pixels so that
-    /// every column and row is the same size on screen.
-    fn measure(&self, ui: &Ui) -> Cell {
-        let pixel = 1.0 / ui.ctx().pixels_per_point();
-        let sample = ui
-            .painter()
-            .layout_no_wrap("M".repeat(50), self.font(), Color32::WHITE);
-        let advance = sample.size().x / 50.0;
-        let width = (advance / pixel).round().max(1.0) * pixel;
-        let height = (sample.size().y * LINE_SPACING / pixel).round().max(1.0) * pixel;
-        Cell {
-            size: vec2(width, height),
-            letter_spacing: width - advance,
-            text_top: ((height - sample.size().y) / 2.0 / pixel).round() * pixel,
-            pixel,
-        }
-    }
-
-    fn font(&self) -> FontId {
-        FontId::monospace(self.font_size)
-    }
-
-    // ---- Keyboard ----
-
-    fn keyboard(&mut self, ui: &Ui, session: &Session) {
-        let events = ui.input(|input| input.events.clone());
-        for event in events {
-            match event {
-                Event::Key {
-                    key,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } => {
-                    if self.shortcut(key, modifiers, session) {
-                        continue;
-                    }
-                    let app_cursor = session.term.lock().mode().contains(TermMode::APP_CURSOR);
-                    if let Some(bytes) = input::encode_key(key, modifiers, app_cursor) {
-                        type_into(session, bytes);
-                    }
-                }
-                Event::Text(text) => {
-                    // Alt+B is sent as ESC then B.
-                    let alt = ui.input(|input| input.modifiers.alt && !input.modifiers.ctrl);
-                    let prefix = if alt { "\x1b" } else { "" };
-                    type_into(session, format!("{prefix}{text}").into_bytes());
-                }
-                Event::Ime(ImeEvent::Commit(text)) => type_into(session, text.into_bytes()),
-                _ => {}
-            }
-        }
-    }
-
-    /// Nila's own shortcuts. Returns `true` if the key was one of them.
-    fn shortcut(&mut self, key: Key, mods: Modifiers, session: &Session) -> bool {
-        let ctrl = mods.ctrl && !mods.alt;
-        match key {
-            // Ctrl+C copies if text is selected, and otherwise stops the
-            // running command.
-            Key::C if ctrl => self.copy(session) || mods.shift,
-            Key::Copy => self.copy(session) || true,
-            Key::V if ctrl => self.paste(session),
-            Key::Insert if mods.shift => self.paste(session),
-            Key::Paste => self.paste(session),
-            Key::Plus | Key::Equals if ctrl => self.zoom(1.0),
-            Key::Minus if ctrl && !mods.shift => self.zoom(-1.0),
-            Key::Num0 if ctrl => {
-                self.font_size = DEFAULT_FONT_SIZE;
-                true
-            }
-            Key::PageUp if mods.shift => scroll(session, Scroll::PageUp),
-            Key::PageDown if mods.shift => scroll(session, Scroll::PageDown),
-            Key::Home if mods.shift && ctrl => scroll(session, Scroll::Top),
-            Key::End if mods.shift && ctrl => scroll(session, Scroll::Bottom),
-            _ => false,
-        }
-    }
-
-    fn zoom(&mut self, change: f32) -> bool {
-        self.font_size = (self.font_size + change).clamp(8.0, 40.0);
-        true
-    }
-
-    /// Copies the selection. Returns `false` if nothing is selected.
-    fn copy(&mut self, session: &Session) -> bool {
-        let mut term = session.term.lock();
-        let text = term.selection_to_string().filter(|text| !text.is_empty());
-        term.selection = None;
-        drop(term);
-        match text {
-            Some(text) => {
-                self.copy_to_clipboard(text);
-                true
-            }
-            None => false,
-        }
-    }
-
-    fn paste(&mut self, session: &Session) -> bool {
-        if let Some(text) = self.clipboard.as_mut().and_then(|c| c.get_text().ok()) {
-            let bracketed = session
-                .term
-                .lock()
-                .mode()
-                .contains(TermMode::BRACKETED_PASTE);
-            type_into(session, input::encode_paste(&text, bracketed));
-        }
-        true
+        self.mouse(ui, &response, area, cell, session, look, &mut asks);
+        self.paint(ui, area, cell, session, look, focused, search);
+        asks
     }
 
     // ---- Mouse ----
 
-    fn mouse(&mut self, ui: &Ui, response: &Response, area: Rect, cell: Cell, session: &Session) {
+    #[allow(clippy::too_many_arguments)]
+    fn mouse(
+        &mut self,
+        ui: &Ui,
+        response: &Response,
+        area: Rect,
+        cell: Cell,
+        session: &Session,
+        look: &Look,
+        asks: &mut Vec<Ask>,
+    ) {
         let mods = ui.input(|input| input.modifiers);
         let mode = *session.term.lock().mode();
         // Some full-screen programs ask to be told about the mouse. Holding
         // Shift overrides that, so you can still select text in them.
-        let program_wants_mouse = mode.intersects(TermMode::MOUSE_MODE)
-            && mode.contains(TermMode::SGR_MOUSE)
-            && !mods.shift;
+        let program_wants_mouse = mode.intersects(TermMode::MOUSE_MODE) && mode.contains(TermMode::SGR_MOUSE) && !mods.shift;
 
         if response.hovered() {
-            self.wheel(ui, area, cell, session, mode, program_wants_mouse);
+            self.wheel(ui, area, cell, session, mode, program_wants_mouse, asks);
         }
         if program_wants_mouse {
             self.report_mouse(ui, response, area, cell, session, mode);
             return;
         }
         if response.hovered() {
-            ui.set_cursor_icon(eframe::egui::CursorIcon::Text);
+            ui.set_cursor_icon(CursorIcon::Text);
+            if mods.ctrl && self.link(ui, response, area, cell, session, look, asks) {
+                return;
+            }
         }
 
         let Some(pointer) = response.interact_pointer_pos() else {
@@ -230,8 +175,11 @@ impl View {
         };
         if response.secondary_clicked() {
             // Right-click copies the selection, or pastes if there is none.
-            if !self.copy(session) {
-                self.paste(session);
+            let selected = session.term.lock().selection.as_ref().is_some_and(|s| !s.is_empty());
+            if selected {
+                asks.push(Ask::Copy);
+            } else if look.config.right_click_paste {
+                asks.push(Ask::Paste);
             }
             return;
         }
@@ -250,9 +198,7 @@ impl View {
         } else if response.clicked() {
             term.selection = None;
         } else if response.drag_started_by(PointerButton::Primary) {
-            let start = ui
-                .input(|input| input.pointer.press_origin())
-                .unwrap_or(pointer);
+            let start = ui.input(|input| input.pointer.press_origin()).unwrap_or(pointer);
             let (column, row) = cell_at(start, area, cell, term.columns(), term.screen_lines());
             let past_middle = (start.x - area.left()) / cell.size.x - column as f32 > 0.5;
             let side = if past_middle { Side::Right } else { Side::Left };
@@ -273,12 +219,69 @@ impl View {
             };
             if beyond != 0 {
                 term.scroll_display(Scroll::Delta(beyond));
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(30));
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
             }
+        }
+        let selected = response.drag_stopped() || response.double_clicked() || response.triple_clicked();
+        if look.config.copy_on_select && selected {
+            asks.push(Ask::Copy);
         }
     }
 
+    /// Ctrl+click opens a web address. Returns whether the pointer is on one.
+    #[allow(clippy::too_many_arguments)]
+    fn link(
+        &mut self,
+        ui: &Ui,
+        response: &Response,
+        area: Rect,
+        cell: Cell,
+        session: &Session,
+        look: &Look,
+        asks: &mut Vec<Ask>,
+    ) -> bool {
+        let Some(pointer) = response.hover_pos().filter(|at| area.contains(*at)) else { return false };
+        let term = session.term.lock();
+        let offset = term.grid().display_offset() as i32;
+        let (column, row) = cell_at(pointer, area, cell, term.columns(), term.screen_lines());
+        let point = Point::new(Line(row as i32 - offset), Column(column));
+        // A program can attach an address to any text. Otherwise, look for one.
+        let (address, span) = match term.grid()[point].hyperlink() {
+            Some(link) => (link.uri().to_owned(), point..=point),
+            None => {
+                if self.links.is_none() {
+                    self.links = RegexSearch::new(WEB_ADDRESS).ok();
+                }
+                let Some(regex) = &mut self.links else { return false };
+                let Some(found) = visible_matches(&term, regex).into_iter().find(|m| m.contains(&point)) else { return false };
+                let text = term.bounds_to_string(*found.start(), *found.end());
+                (text.trim_end_matches(['.', ',', ';', ':', ')', ']', '\'', '!', '?']).to_owned(), found)
+            }
+        };
+        let last = term.columns() - 1;
+        drop(term);
+        // Only web pages. Anything else could start a program.
+        if !address.starts_with("https://") && !address.starts_with("http://") {
+            return false;
+        }
+        for line in span.start().line.0..=span.end().line.0 {
+            let from = if line == span.start().line.0 { span.start().column.0 } else { 0 };
+            let to = if line == span.end().line.0 { span.end().column.0 } else { last };
+            if let Ok(row) = usize::try_from(line + offset) {
+                let rect = cell_rect(area, cell, from, row, to - from + 1);
+                ui.painter().hline(rect.x_range(), rect.bottom() - cell.pixel, Stroke::new(1.0, look.theme.accent));
+            }
+        }
+        ui.set_cursor_icon(CursorIcon::PointingHand);
+        // The address in full, because the text on screen may say something else.
+        response.clone().on_hover_text(&address);
+        if response.clicked() {
+            asks.push(Ask::Open(address));
+        }
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn wheel(
         &mut self,
         ui: &Ui,
@@ -287,18 +290,13 @@ impl View {
         session: &Session,
         mode: TermMode,
         program_wants_mouse: bool,
+        asks: &mut Vec<Ask>,
     ) {
         let (lines, zoom) = ui.input(|input| {
             let mut lines = 0.0;
             let mut zoom = 0.0;
             for event in &input.events {
-                if let Event::MouseWheel {
-                    unit,
-                    delta,
-                    modifiers,
-                    ..
-                } = event
-                {
+                if let Event::MouseWheel { unit, delta, modifiers, .. } = event {
                     if modifiers.ctrl {
                         zoom += delta.y.signum();
                     } else {
@@ -313,7 +311,7 @@ impl View {
             (lines, zoom)
         });
         if zoom != 0.0 {
-            self.zoom(zoom);
+            asks.push(Ask::Zoom(zoom));
         }
         self.wheel += lines;
         let whole = self.wheel.trunc();
@@ -324,9 +322,7 @@ impl View {
         }
 
         if program_wants_mouse {
-            let pointer = ui
-                .input(|input| input.pointer.hover_pos())
-                .unwrap_or(area.min);
+            let pointer = ui.input(|input| input.pointer.hover_pos()).unwrap_or(area.min);
             let (columns, rows) = grid_size(session);
             let (column, row) = cell_at(pointer, area, cell, columns, rows);
             let button = if steps > 0 { 64 } else { 65 };
@@ -335,39 +331,22 @@ impl View {
         } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
             // Full-screen programs such as `less` have no scrollback of their
             // own here, so the wheel presses the arrow keys instead.
-            let key = if steps > 0 {
-                Key::ArrowUp
-            } else {
-                Key::ArrowDown
-            };
+            let key = if steps > 0 { Key::ArrowUp } else { Key::ArrowDown };
             let app_cursor = mode.contains(TermMode::APP_CURSOR);
             if let Some(bytes) = input::encode_key(key, Modifiers::NONE, app_cursor) {
                 session.send(bytes.repeat(steps.unsigned_abs() as usize));
             }
         } else {
-            scroll(session, Scroll::Delta(steps));
+            session.term.lock().scroll_display(Scroll::Delta(steps));
         }
     }
 
-    fn report_mouse(
-        &mut self,
-        ui: &Ui,
-        response: &Response,
-        area: Rect,
-        cell: Cell,
-        session: &Session,
-        mode: TermMode,
-    ) {
+    fn report_mouse(&mut self, ui: &Ui, response: &Response, area: Rect, cell: Cell, session: &Session, mode: TermMode) {
         let (columns, rows) = grid_size(session);
         let events = ui.input(|input| input.events.clone());
         for event in events {
             match event {
-                Event::PointerButton {
-                    pos,
-                    button,
-                    pressed,
-                    modifiers,
-                } => {
+                Event::PointerButton { pos, button, pressed, modifiers } => {
                     let code = match button {
                         PointerButton::Primary => 0,
                         PointerButton::Middle => 1,
@@ -381,13 +360,11 @@ impl View {
                     self.held = pressed.then_some(code);
                     self.last_cell = cell_at(pos, area, cell, columns, rows);
                     let (column, row) = self.last_cell;
-                    session.send(input::encode_mouse(
-                        code, modifiers, false, pressed, column, row,
-                    ));
+                    session.send(input::encode_mouse(code, modifiers, false, pressed, column, row));
                 }
                 Event::PointerMoved(pos) => {
-                    let wanted = mode.contains(TermMode::MOUSE_MOTION)
-                        || mode.contains(TermMode::MOUSE_DRAG) && self.held.is_some();
+                    let wanted =
+                        mode.contains(TermMode::MOUSE_MOTION) || mode.contains(TermMode::MOUSE_DRAG) && self.held.is_some();
                     let at = cell_at(pos, area, cell, columns, rows);
                     if !wanted || at == self.last_cell || !response.contains_pointer() {
                         continue;
@@ -405,9 +382,16 @@ impl View {
 
     // ---- Drawing ----
 
-    fn paint(&self, ui: &Ui, area: Rect, cell: Cell, session: &Session, focused: bool) {
+    #[allow(clippy::too_many_arguments)]
+    fn paint(&self, ui: &Ui, area: Rect, cell: Cell, session: &Session, look: &Look, focused: bool, search: Option<&mut Search>) {
+        let theme = look.theme;
         let painter = ui.painter().with_clip_rect(area.expand(2.0));
         let term = session.term.lock();
+        let (matches, current) = match search {
+            Some(search) => (visible_matches(&term, &mut search.regex), search.current.clone()),
+            None => (Vec::new(), None),
+        };
+        let blinks = term.cursor_style().blinking && focused && !look.blink;
         let content = term.renderable_content();
         let offset = content.display_offset as i32;
         let cursor = content.cursor;
@@ -416,9 +400,13 @@ impl View {
         if cursor_shape != CursorShape::Hidden && !focused {
             cursor_shape = CursorShape::HollowBlock;
         }
+        if blinks {
+            cursor_shape = CursorShape::Hidden;
+        }
+        let cursor_color = content.colors[256 + 2].map_or(theme.accent, from_rgb);
 
-        let mut runs: Vec<(usize, Run)> = Vec::new();
-        let mut current: Option<(usize, Run)> = None;
+        let mut runs: Vec<Run> = Vec::new();
+        let mut open: Option<Run> = None;
         for item in content.display_iter {
             let flags = item.cell.flags;
             if flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
@@ -426,30 +414,31 @@ impl View {
             }
             let row = (item.point.line.0 + offset) as usize;
             let column = item.point.column.0;
-            let width = if flags.contains(Flags::WIDE_CHAR) {
-                2
-            } else {
-                1
-            };
+            let width = if flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
             let rect = cell_rect(area, cell, column, row, width);
 
-            let mut color = theme::resolve(item.cell.fg, content.colors);
-            let mut background = theme::resolve(item.cell.bg, content.colors);
+            let mut color = theme.resolve(item.cell.fg, content.colors);
+            let mut background = theme.resolve(item.cell.bg, content.colors);
             if flags.contains(Flags::DIM) {
-                color = theme::dim(color);
+                color = theme.dim(color);
             }
             if flags.contains(Flags::INVERSE) {
                 std::mem::swap(&mut color, &mut background);
             }
             if selection.is_some_and(|range| range.contains(item.point)) {
-                background = theme::SELECTION;
+                background = theme.selection;
+            }
+            if let Some(found) = matches.iter().find(|m| m.contains(&item.point)) {
+                (color, background) = if current.as_ref() == Some(found) {
+                    (theme.on_accent, theme.accent)
+                } else {
+                    (theme.background, theme.warn)
+                };
             }
             if item.point == cursor.point && cursor_shape == CursorShape::Block {
-                background = content.colors[256 + 2]
-                    .map_or(theme::MOON, |rgb| Color32::from_rgb(rgb.r, rgb.g, rgb.b));
-                color = theme::NIGHT;
+                (color, background) = (theme.background, cursor_color);
             }
-            if background != theme::NIGHT {
+            if background != theme.background {
                 painter.rect_filled(rect, 0, background);
             }
 
@@ -457,7 +446,7 @@ impl View {
             let blank = c == ' ' || c == '\t' || flags.contains(Flags::HIDDEN);
             let lined = flags.intersects(Flags::ALL_UNDERLINES | Flags::STRIKEOUT);
             if lined {
-                let stroke = Stroke::new(cell.pixel.max(self.font_size / 14.0), color);
+                let stroke = Stroke::new(cell.pixel.max(cell.font_size / 14.0), color);
                 if flags.intersects(Flags::ALL_UNDERLINES) {
                     painter.hline(rect.x_range(), rect.bottom() - 2.0 * cell.pixel, stroke);
                 }
@@ -474,9 +463,9 @@ impl View {
             // glyph of odd width can't push the rest of the line sideways.
             let plain = c.is_ascii() && item.cell.zerowidth().is_none();
             let style = flags & (Flags::BOLD | Flags::ITALIC);
-            if let Some((run_row, run)) = &mut current
+            if let Some(run) = &mut open
                 && plain
-                && *run_row == row
+                && run.row == row
                 && run.column + run.text.len() == column
                 && run.text.is_ascii()
                 && (blank || (run.color == color && run.flags == style))
@@ -484,39 +473,34 @@ impl View {
                 run.text.push(if blank { ' ' } else { c });
                 continue;
             }
-            runs.extend(current.take());
+            runs.extend(open.take());
             if blank {
                 continue;
             }
             let mut text = String::from(c);
             text.extend(item.cell.zerowidth().into_iter().flatten());
-            current = Some((
-                row,
-                Run {
-                    column,
-                    text,
-                    color,
-                    flags: style,
-                },
-            ));
+            open = Some(Run { row, column, text, color, flags: style });
         }
-        runs.extend(current.take());
+        runs.extend(open.take());
 
         // The grid has been read. Let the background thread carry on.
         drop(term);
 
-        for (row, run) in runs {
-            self.paint_run(&painter, area, cell, row, run);
+        for run in runs {
+            paint_run(&painter, area, cell, run);
         }
 
         let row = cursor.point.line.0 + offset;
         if row >= 0 {
             let rect = cell_rect(area, cell, cursor.point.column.0, row as usize, 1);
             if rect.bottom() <= area.bottom() + 1.0 {
-                paint_cursor(&painter, rect, cursor_shape);
+                paint_cursor(&painter, rect, cursor_shape, cursor_color);
                 // Tells Windows where to put its pop-up for typing in scripts
                 // such as Telugu or Japanese.
                 ui.output_mut(|output| {
+                    if !focused {
+                        return;
+                    }
                     output.ime = Some(eframe::egui::output::IMEOutput {
                         purpose: eframe::egui::IMEPurpose::Terminal,
                         rect: area,
@@ -527,36 +511,83 @@ impl View {
             }
         }
     }
+}
 
-    fn paint_run(&self, painter: &Painter, area: Rect, cell: Cell, row: usize, run: Run) {
-        let mut format = TextFormat {
-            font_id: self.font(),
-            color: run.color,
-            extra_letter_spacing: cell.letter_spacing,
-            italics: run.flags.contains(Flags::ITALIC),
-            ..TextFormat::default()
-        };
-        if run.flags.contains(Flags::BOLD) {
-            format.coords = VariationCoords::new([(b"wght", 700.0)]);
-        }
-        let mut job = LayoutJob::single_section(run.text, format);
-        job.wrap.max_width = f32::INFINITY;
-        let galley: Arc<_> = painter.layout_job(job);
-        let corner = cell_rect(area, cell, run.column, row, 1).min;
-        painter.galley(corner + vec2(0.0, cell.text_top), galley, run.color);
+fn paint_run(painter: &Painter, area: Rect, cell: Cell, run: Run) {
+    let mut format = TextFormat {
+        font_id: FontId::monospace(cell.font_size),
+        color: run.color,
+        extra_letter_spacing: cell.letter_spacing,
+        italics: run.flags.contains(Flags::ITALIC),
+        ..TextFormat::default()
+    };
+    let bold = run.flags.contains(Flags::BOLD);
+    if bold {
+        format.coords = VariationCoords::new([(b"wght", 700.0)]);
+    }
+    let mut job = LayoutJob::single_section(run.text, format);
+    job.wrap.max_width = f32::INFINITY;
+    let galley = painter.layout_job(job);
+    let corner = cell_rect(area, cell, run.column, run.row, 1).min + vec2(0.0, cell.text_top);
+    if bold && cell.single_weight {
+        // The pixel font has one weight. Drawing it twice, a pixel apart, is how
+        // old terminals made bold.
+        painter.galley(corner + vec2(cell.pixel, 0.0), galley.clone(), run.color);
+    }
+    painter.galley(corner, galley, run.color);
+}
+
+/// Matches in the part of the output that is on screen.
+fn visible_matches(term: &Term<Listener>, regex: &mut RegexSearch) -> Vec<Match> {
+    let top = -(term.grid().display_offset() as i32);
+    let start = Point::new(Line(top), Column(0));
+    let end = Point::new(Line(top + term.screen_lines() as i32 - 1), term.last_column());
+    // A match may begin above the screen, on a line that wraps into it.
+    let start = term.line_search_left(start);
+    RegexIter::new(start, end, Direction::Right, term, regex).take(2000).collect()
+}
+
+/// Jumps to the next match, and scrolls it into view.
+pub fn find_next(session: &Session, search: &mut Search, up: bool) {
+    let mut term = session.term.lock();
+    let bottom = Point::new(term.bottommost_line(), term.last_column());
+    let (direction, side) = if up { (Direction::Left, Side::Left) } else { (Direction::Right, Side::Right) };
+    let origin = match (&search.current, up) {
+        (Some(found), true) => found.start().sub(&*term, alacritty_terminal::index::Boundary::None, 1),
+        (Some(found), false) => found.end().add(&*term, alacritty_terminal::index::Boundary::None, 1),
+        (None, _) => bottom,
+    };
+    search.current = term.search_next(&mut search.regex, origin, direction, side, None);
+    if let Some(found) = &search.current {
+        term.scroll_to_point(*found.start());
     }
 }
 
-fn paint_cursor(painter: &Painter, rect: Rect, shape: CursorShape) {
+/// A search for exactly these words. Capital letters only matter if you type one.
+pub fn search_for(words: &str) -> Option<Search> {
+    if words.is_empty() {
+        return None;
+    }
+    let mut escaped = String::new();
+    for c in words.chars() {
+        if r"\.+*?()|[]{}^$#&-~".contains(c) {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    Some(Search { regex: RegexSearch::new(&escaped).ok()?, current: None })
+}
+
+fn paint_cursor(painter: &Painter, rect: Rect, shape: CursorShape, color: Color32) {
     match shape {
         CursorShape::Beam => {
-            painter.rect_filled(rect.with_max_x(rect.left() + 2.0), 0, theme::MOON);
+            painter.rect_filled(rect.with_max_x(rect.left() + 2.0), 0, color);
         }
         CursorShape::Underline => {
-            painter.rect_filled(rect.with_min_y(rect.bottom() - 2.0), 0, theme::MOON);
+            painter.rect_filled(rect.with_min_y(rect.bottom() - 2.0), 0, color);
         }
         CursorShape::HollowBlock => {
-            painter.rect_stroke(rect, 0, Stroke::new(1.0, theme::MOON), StrokeKind::Inside);
+            painter.rect_stroke(rect, 0, Stroke::new(1.0, color), StrokeKind::Inside);
         }
         // The full block is painted as the cell's background.
         CursorShape::Block | CursorShape::Hidden => {}
@@ -564,17 +595,12 @@ fn paint_cursor(painter: &Painter, rect: Rect, shape: CursorShape) {
 }
 
 /// Sends typed text, and jumps back to the newest line so you can see it.
-fn type_into(session: &Session, bytes: Vec<u8>) {
+pub fn type_into(session: &Session, bytes: Vec<u8>) {
     let mut term = session.term.lock();
     term.scroll_display(Scroll::Bottom);
     term.selection = None;
     drop(term);
     session.send(bytes);
-}
-
-fn scroll(session: &Session, by: Scroll) -> bool {
-    session.term.lock().scroll_display(by);
-    true
 }
 
 fn grid_size(session: &Session) -> (usize, usize) {

@@ -14,66 +14,129 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::sync::FairMutex;
-use alacritty_terminal::term::{Config, Term};
+use alacritty_terminal::term::{self, Term};
 use alacritty_terminal::tty::{self, Shell};
+use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle};
 use eframe::egui;
 
+use crate::config::{Config, Cursor};
+use crate::profiles::{Kind, Profile};
+use crate::signals::{Scanner, Signal, Tap, hook};
 use crate::theme;
 
-/// How many lines you can scroll back through.
-const HISTORY: usize = 20_000;
+/// A command that is running.
+#[derive(Clone)]
+pub struct Running {
+    /// What was typed. Empty if the shell doesn't tell.
+    pub command: String,
+    pub since: Instant,
+    pub stopped: bool,
+}
+
+/// A command that has ended.
+#[derive(Clone)]
+pub struct Finished {
+    pub command: String,
+    pub code: Option<i32>,
+    pub took: Duration,
+    pub stopped: bool,
+}
+
+/// Something the app should know about.
+pub enum News {
+    Title,
+    Clipboard(String),
+    Bell,
+    Started(Running),
+    Finished(Finished),
+    /// The shell itself has closed.
+    Exited(String),
+}
 
 pub struct Session {
     pub term: Arc<FairMutex<Term<Listener>>>,
-    pub events: Receiver<Event>,
-    pub shell_name: String,
+    pub title: String,
+    /// The shell's current folder, if it tells us.
+    pub folder: Option<String>,
+    pub running: Option<Running>,
+    pub last: Option<Finished>,
+    pub progress: Option<u8>,
+    pub started: Instant,
+    /// The shell prints marks, so we know when commands start and end.
+    pub hooked: bool,
+    typed_command: String,
+    events: Receiver<Event>,
+    signals: Receiver<Signal>,
     to_shell: EventLoopSender,
     size: Arc<Mutex<WindowSize>>,
 }
 
+/// Settings of the terminal core that come from yours.
+pub fn term_config(config: &Config) -> term::Config {
+    let shape = match config.cursor {
+        Cursor::Block => CursorShape::Block,
+        Cursor::Bar => CursorShape::Beam,
+        Cursor::Underline => CursorShape::Underline,
+    };
+    term::Config {
+        scrolling_history: config.scrollback,
+        default_cursor_style: CursorStyle { shape, blinking: config.cursor_blink },
+        ..term::Config::default()
+    }
+}
+
 impl Session {
-    pub fn start(ctx: egui::Context, size: WindowSize) -> io::Result<Self> {
+    pub fn start(
+        ctx: egui::Context,
+        size: WindowSize,
+        profile: &Profile,
+        folder: Option<String>,
+        config: &Config,
+    ) -> io::Result<Self> {
         let shared_size = Arc::new(Mutex::new(size));
         let (to_window, events) = mpsc::channel();
+        let (found, signals) = mpsc::channel();
         let shell_slot = Arc::new(OnceLock::new());
-        let listener = Listener {
-            to_window,
-            to_shell: shell_slot.clone(),
-            size: shared_size.clone(),
-            ctx,
-        };
+        let listener = Listener { to_window, to_shell: shell_slot.clone(), size: shared_size.clone(), ctx };
 
-        let (shell, shell_name) = pick_shell();
+        let mut args = profile.args.clone();
+        // Programs check these to learn what the terminal can do.
+        let mut env = HashMap::from([
+            ("COLORTERM".to_owned(), "truecolor".to_owned()),
+            ("TERM_PROGRAM".to_owned(), crate::APP_NAME.to_owned()),
+            ("TERM_PROGRAM_VERSION".to_owned(), env!("CARGO_PKG_VERSION").to_owned()),
+        ]);
+        if !cfg!(windows) {
+            env.insert("TERM".into(), "xterm-256color".into());
+        }
+        if let Kind::Wsl(_) = profile.kind {
+            // Folders inside Linux are Linux's own business, so `wsl` goes there itself.
+            let inside = folder.clone().or_else(|| profile.folder.as_ref().map(|f| f.to_string_lossy().into_owned()));
+            args.extend(["--cd".into(), inside.unwrap_or_else(|| "~".into())]);
+        }
+        let hooked = config.shell_integration;
+        if hooked {
+            hook(profile, &mut args, &mut env);
+        }
+        let start =
+            folder.map(PathBuf::from).or_else(|| profile.folder.clone()).filter(|path| path.is_dir()).or_else(std::env::home_dir);
         let options = tty::Options {
-            shell: Some(shell),
-            working_directory: start_folder(),
-            // Programs check these to learn what the terminal can do.
-            env: HashMap::from([
-                ("COLORTERM".into(), "truecolor".into()),
-                ("TERM_PROGRAM".into(), crate::APP_NAME.into()),
-                #[cfg(not(windows))]
-                ("TERM".into(), "xterm-256color".into()),
-            ]),
+            shell: Some(Shell::new(quote(&profile.program), args)),
+            working_directory: start,
+            env,
             drain_on_exit: true,
             #[cfg(windows)]
             escape_args: true,
         };
-        let pty = tty::new(&options, size, 0)?;
+        let pty = Tap { inner: tty::new(&options, size, 0)?, scanner: Scanner::default(), found };
 
-        let config = Config {
-            scrolling_history: HISTORY,
-            ..Config::default()
-        };
-        let term = Arc::new(FairMutex::new(Term::new(
-            config,
-            &GridSize::from(size),
-            listener.clone(),
-        )));
+        let term = Arc::new(FairMutex::new(Term::new(term_config(config), &GridSize::from(size), listener.clone())));
         let event_loop = EventLoop::new(term.clone(), listener, pty, true, false)?;
         let to_shell = event_loop.channel();
         let _ = shell_slot.set(to_shell.clone());
@@ -81,11 +144,65 @@ impl Session {
 
         Ok(Self {
             term,
+            title: String::new(),
+            folder: None,
+            running: None,
+            last: None,
+            progress: None,
+            started: Instant::now(),
+            hooked,
+            typed_command: String::new(),
             events,
-            shell_name,
+            signals,
             to_shell,
             size: shared_size,
         })
+    }
+
+    /// Everything that happened since the last time.
+    pub fn news(&mut self) -> Vec<News> {
+        let mut news = Vec::new();
+        for signal in self.signals.try_iter() {
+            match signal {
+                Signal::Command(command) => self.typed_command = command,
+                Signal::Running => {
+                    let running =
+                        Running { command: std::mem::take(&mut self.typed_command), since: Instant::now(), stopped: false };
+                    self.running = Some(running.clone());
+                    news.push(News::Started(running));
+                }
+                Signal::Done(code) => {
+                    self.progress = None;
+                    // The first prompt also says "done", before anything ran.
+                    if let Some(run) = self.running.take() {
+                        let done = Finished { command: run.command, code, took: run.since.elapsed(), stopped: run.stopped };
+                        self.last = Some(done.clone());
+                        news.push(News::Finished(done));
+                    }
+                }
+                Signal::Folder(folder) => self.folder = Some(folder),
+                Signal::Progress(progress) => self.progress = progress,
+                Signal::Prompt => {}
+            }
+        }
+        for event in self.events.try_iter() {
+            match event {
+                Event::Title(title) => {
+                    self.title = tidy_title(&title);
+                    news.push(News::Title);
+                }
+                Event::ResetTitle => {
+                    self.title.clear();
+                    news.push(News::Title);
+                }
+                Event::ClipboardStore(_, text) => news.push(News::Clipboard(text)),
+                Event::Bell => news.push(News::Bell),
+                Event::ChildExit(status) => news.push(News::Exited(status.to_string())),
+                Event::Exit => news.push(News::Exited(String::new())),
+                _ => {}
+            }
+        }
+        news
     }
 
     /// Sends bytes to the shell, as if typed.
@@ -141,7 +258,7 @@ impl EventListener for Listener {
             // cursor?". Some wait for the answer, so reply right here.
             Event::PtyWrite(text) => self.reply(text),
             Event::ColorRequest(index, format) => {
-                self.reply(format(theme::to_rgb(theme::by_index(index))));
+                self.reply(format(theme::answer(index)));
             }
             Event::TextAreaSizeRequest(format) => {
                 let size = *self.size.lock().unwrap();
@@ -164,10 +281,7 @@ struct GridSize {
 
 impl From<WindowSize> for GridSize {
     fn from(size: WindowSize) -> Self {
-        Self {
-            columns: size.num_cols as usize,
-            lines: size.num_lines as usize,
-        }
+        Self { columns: size.num_cols as usize, lines: size.num_lines as usize }
     }
 }
 
@@ -183,32 +297,6 @@ impl Dimensions for GridSize {
     }
 }
 
-/// Picks the shell: `NILA_SHELL` if it is set, then PowerShell 7 if it is
-/// installed, then the Windows PowerShell that comes with Windows.
-fn pick_shell() -> (Shell, String) {
-    if let Ok(program) = std::env::var("NILA_SHELL")
-        && !program.trim().is_empty()
-    {
-        let name = PathBuf::from(&program).file_stem().map_or_else(
-            || program.clone(),
-            |stem| stem.to_string_lossy().into_owned(),
-        );
-        return (Shell::new(quote(&program), vec![]), name);
-    }
-    if cfg!(windows) {
-        let no_logo = vec!["-NoLogo".to_owned()];
-        match find_on_path("pwsh.exe") {
-            Some(path) => (Shell::new(quote(&path), no_logo), "PowerShell 7".into()),
-            None => (
-                Shell::new("powershell.exe".into(), no_logo),
-                "Windows PowerShell".into(),
-            ),
-        }
-    } else {
-        (Shell::new("bash".into(), vec![]), "bash".into())
-    }
-}
-
 /// Windows splits a command line at spaces, so a path like
 /// `C:\Program Files\...` has to be in quotes.
 fn quote(program: &str) -> String {
@@ -219,19 +307,19 @@ fn quote(program: &str) -> String {
     }
 }
 
-fn find_on_path(program: &str) -> Option<String> {
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|folder| folder.join(program))
-        // `is_file` fails on Store apps, whose entries here are special links.
-        .find(|path| path.symlink_metadata().is_ok())
-        .map(|path| path.to_string_lossy().into_owned())
+/// Shells often set the title to the path of their .exe, which says nothing.
+fn tidy_title(title: &str) -> String {
+    let title = title.trim().trim_start_matches("Administrator: ");
+    if title.to_ascii_lowercase().ends_with(".exe") { String::new() } else { title.chars().filter(|c| !c.is_control()).collect() }
 }
 
-/// The folder given on the command line (`nila C:\code`), or your home folder.
-fn start_folder() -> Option<PathBuf> {
-    std::env::args_os()
-        .nth(1)
-        .map(PathBuf::from)
-        .filter(|path| path.is_dir())
-        .or_else(std::env::home_dir)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn titles() {
+        assert_eq!(tidy_title(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"), "");
+        assert_eq!(tidy_title("Administrator: cargo build"), "cargo build");
+    }
 }
