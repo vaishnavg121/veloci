@@ -1,16 +1,18 @@
 //! Settings slide in from the right. Every change shows at once and is saved
 //! to the settings file.
 
-use eframe::egui::{Align2, Color32, Rect, ScrollArea, Ui, UiBuilder, pos2, vec2};
+use eframe::egui::{Align2, Rect, ScrollArea, Ui, UiBuilder, pos2, vec2};
 
 use super::field;
-use super::pixel::{Kit, Pen, heading, icons};
+use super::glass::Sort;
+use super::icons;
+use super::pixel::{Kit, Pen, heading};
 use super::window::Layout;
 use crate::actions::{ACTIONS, Action};
 use crate::app::App;
 use crate::config::{Backdrop, Bell, Config, Cursor, MiloSize, Motion};
 use crate::platform;
-use crate::theme::{SCHEMES, Theme, fade, hex, mix};
+use crate::theme::{SCHEMES, Theme, fade, mix};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Section {
@@ -113,7 +115,7 @@ fn button(ui: &mut Ui, theme: &Theme, words: &str) -> bool {
 
 fn text_line(ui: &mut Ui, theme: &Theme, id: &str, text: &mut String, hint: &str) -> bool {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), eframe::egui::Sense::HOVER);
-    Pen::new(ui).fill(rect.shrink2(vec2(0.0, 3.0)), 4, theme.raised);
+    Kit::new(ui, theme).glass((id, "well"), rect.shrink2(vec2(0.0, 3.0)), 4, Sort::Well);
     let font = Kit::new(ui, theme).font(12.0);
     field(ui, rect.shrink2(vec2(12.0, 6.0)), id, text, hint, font, theme).changed()
 }
@@ -136,9 +138,22 @@ impl App {
                 self.dismiss();
             }
             let wide = (rect.width() - 40.0) / SECTIONS.len() as f32;
+            let tray = Rect::from_min_size(rect.min + vec2(18.0, 54.0), vec2(rect.width() - 36.0, 34.0));
+            kit.glass("sections", tray, 5, Sort::Well);
+            let section_at = |i: usize| Rect::from_min_size(tray.min + vec2(2.0 + i as f32 * wide, 2.0), vec2(wide, 30.0));
+            let chosen = SECTIONS.iter().position(|(which, _)| which == section).unwrap_or(0);
+            // Moves along with the panel while that slides in.
+            if come < 1.0 - 1e-3 {
+                kit.glass("section still", section_at(chosen), 4, Sort::Gel(theme.accent, 0.35));
+            }
+            let place = (come >= 1.0 - 1e-3).then(|| section_at(chosen));
+            ui.painter().add(kit.drop("section", place, 4, Sort::Gel(theme.accent, 0.35)));
             for (i, (which, words)) in SECTIONS.into_iter().enumerate() {
-                let spot = Rect::from_min_size(rect.min + vec2(20.0 + i as f32 * wide, 56.0), vec2(wide - 4.0, 30.0));
-                if kit.button(spot, ("section", words), words, *section == which).clicked() {
+                let response = kit.hit(section_at(i), ("section", words));
+                let near = *section == which || response.hovered();
+                let ink = if near { theme.text } else { theme.muted };
+                kit.pen.text(section_at(i).center(), Align2::CENTER_CENTER, words, kit.font(12.0), ink);
+                if response.clicked() {
                     *section = which;
                 }
             }
@@ -162,7 +177,9 @@ impl App {
 
     fn look_settings(&mut self, ui: &mut Ui, theme: &Theme) {
         title(ui, theme, "Background");
-        choice(ui, theme, "", &mut self.config.backdrop, Backdrop::ALL);
+        toggle(ui, theme, "Show it", &mut self.config.background);
+        // The switch above is there for nothing at all.
+        choice(ui, theme, "", &mut self.config.backdrop, &Backdrop::ALL[..2]);
         if self.config.backdrop == Backdrop::Picture {
             text_line(ui, theme, "picture", &mut self.config.picture, "Path of the picture, or drop one here");
             let dropped = ui.input(|input| input.raw.dropped_files.first().map(|file| file.path().to_owned()));
@@ -297,12 +314,12 @@ impl App {
             let body = Rect::from_min_max(rect.min, rect.max - vec2(42.0, 2.0));
             let response = kit.hit(body, ("shell row", index));
             let on = kit.ease(("shell row hover", index), response.hovered());
-            kit.pen.fill(body, 4, fade(theme.raised, if index == default { 1.0 } else { on * 0.7 }));
-            let (art, tile) = profile.icon();
+            if index == default {
+                kit.glass(("default", index), body, 4, Sort::Gel(theme.accent, 0.2));
+            }
+            kit.pen.painter.add(kit.slab(("shell lens", index), body, 4, Sort::Lens, on));
             let strength = if hidden { 0.4 } else { 1.0 };
-            kit.pen.art(body.left_center() + vec2(24.0, 0.0), art, |c| {
-                fade(if c == b'b' { hex(tile) } else { Color32::WHITE }, strength)
-            });
+            kit.pen.tile(body.left_center() + vec2(24.0, 0.0), profile.icon(), strength);
             kit.pen.text_within(
                 body.left_center() + vec2(48.0, 0.0),
                 body.width() - 130.0,
@@ -325,10 +342,8 @@ impl App {
             }
             let eye = Rect::from_center_size(rect.right_center() - vec2(18.0, 0.0), vec2(32.0, 30.0));
             let tip = if hidden { "Show in the list" } else { "Hide from the list" };
-            let clicked = kit.icon_button(eye, &format!("eye {index}"), icons::EYE, tip).clicked();
-            if hidden {
-                kit.pen.icon(eye.center(), icons::CLOSE, theme.bad);
-            }
+            let art = if hidden { icons::EYE_OFF } else { icons::EYE };
+            let clicked = kit.icon_button(eye, &format!("eye {index}"), art, tip).clicked();
             if clicked && hidden {
                 self.config.hidden_profiles.retain(|name| *name != profile.name);
             } else if clicked && index != default {

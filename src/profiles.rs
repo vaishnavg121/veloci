@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::config::{Config, CustomProfile};
-use crate::ui::pixel::icons;
+use crate::ui::icons;
 
 /// Which kind of shell it is. That decides how Veloci hooks into its prompt.
 #[derive(Clone, PartialEq, Debug)]
@@ -55,7 +55,7 @@ impl Profile {
     /// Its picture, and the colour of the tile behind it.
     pub fn icon(&self) -> (icons::Art, u32) {
         match &self.kind {
-            Kind::PowerShell if self.name.contains('7') => (icons::POWERSHELL, 0x3b4f78),
+            Kind::PowerShell if self.name.contains('7') => (icons::POWERSHELL_7, 0x3b4f78),
             Kind::PowerShell if self.name.contains("Developer") => (icons::TOOLS, 0x7a5bb0),
             Kind::PowerShell => (icons::POWERSHELL, 0x2f6fc4),
             Kind::Cmd if self.name.contains("Developer") => (icons::TOOLS, 0x7a5bb0),

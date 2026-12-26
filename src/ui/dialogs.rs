@@ -4,14 +4,16 @@
 
 use eframe::egui::{Align2, Color32, Event, Key, Modifiers, Pos2, Rect, Ui, pos2, vec2};
 
-use super::pixel::{Kit, Pen, heading, icons};
+use super::glass::Sort;
+use super::icons;
+use super::pixel::{Kit, heading};
 use super::window::{Layout, find_spot, search_again};
 use super::{field, launcher};
 use crate::actions::Action;
 use crate::app::{App, Overlay};
 use crate::panes::{PaneId, Split};
 use crate::platform;
-use crate::theme::{fade, hex};
+use crate::theme::fade;
 use crate::view::{Search, search_for};
 
 /// What is about to be closed.
@@ -148,7 +150,7 @@ impl App {
                 let rect = self.dialog(ui, layout, come, 380.0, 128.0, "Rename tab");
                 let theme = self.theme.clone();
                 let line = Rect::from_min_size(rect.min + vec2(18.0, 48.0), vec2(rect.width() - 36.0, 26.0));
-                Pen::new(ui).fill(line.expand2(vec2(6.0, 3.0)), 3, theme.raised);
+                Kit::new(ui, &theme).glass("rename well", line.expand2(vec2(8.0, 4.0)), 4, Sort::Well);
                 let font = Kit::new(ui, &theme).font(13.0);
                 field(ui, line, "rename", text, "Empty for the automatic name", font, &theme).request_focus();
                 let kit = Kit::new(ui, &theme);
@@ -170,7 +172,7 @@ impl App {
                     theme.muted,
                 );
                 let preview = Rect::from_min_max(rect.min + vec2(18.0, 74.0), rect.max - vec2(18.0, 56.0));
-                kit.pen.fill(preview, 3, theme.background);
+                kit.glass("preview", preview, 4, Sort::Well);
                 for (i, line) in text.lines().take(5).enumerate() {
                     let words = if i == 4 && count > 5 { format!("and {} more", count - 4) } else { line.replace('\t', "  ") };
                     let ink = if i == 4 && count > 5 { theme.muted } else { theme.text };
@@ -251,13 +253,15 @@ impl App {
         self.sheet(ui, layout, rect);
         kit.pen.text(rect.min + vec2(18.0, 12.0), Align2::LEFT_TOP, "New tab", heading(20.0), theme.text);
 
+        let row_at =
+            |n: usize| Rect::from_min_size(rect.min + vec2(8.0, 46.0 + n as f32 * ROW), vec2(rect.width() - 16.0, ROW - 2.0));
+        let under = (0..shells.len()).map(row_at).find(|row| ui.rect_contains_pointer(*row));
+        ui.painter().add(kit.drop("picker drop", under, 4, Sort::Lens));
         for (n, (index, profile)) in shells.into_iter().enumerate() {
-            let row = Rect::from_min_size(rect.min + vec2(8.0, 46.0 + n as f32 * ROW), vec2(rect.width() - 16.0, ROW - 2.0));
+            let row = row_at(n);
             let response = kit.hit(row, ("shell", index));
             let near = ui.rect_contains_pointer(row);
-            kit.pen.fill(row, 4, fade(theme.raised, kit.ease(("shell", index, "hover"), near)));
-            let (art, tile) = profile.icon();
-            kit.pen.art(row.left_center() + vec2(24.0, 0.0), art, |c| if c == b'b' { hex(tile) } else { Color32::WHITE });
+            kit.pen.tile(row.left_center() + vec2(24.0, 0.0), profile.icon(), 1.0);
             kit.pen.text_within(
                 row.left_center() + vec2(48.0, 0.0),
                 row.width() - 170.0,
@@ -299,15 +303,15 @@ impl App {
     }
 
     fn show_tab_menu(&mut self, ui: &Ui, layout: &Layout, tab: usize, at: Pos2, come: f32) {
-        const ITEMS: [(Action, &str); 8] = [
-            (Action::RenameTab, "Rename"),
-            (Action::ColorTab, "Change colour"),
-            (Action::DuplicateTab, "Duplicate"),
-            (Action::MoveTabLeft, "Move left"),
-            (Action::MoveTabRight, "Move right"),
-            (Action::SaveOutput, "Save the output"),
-            (Action::CloseOtherTabs, "Close the others"),
-            (Action::CloseTab, "Close"),
+        const ITEMS: [(Action, icons::Art, &str); 8] = [
+            (Action::RenameTab, icons::PENCIL, "Rename"),
+            (Action::ColorTab, icons::SPARK, "Change colour"),
+            (Action::DuplicateTab, icons::COPY, "Duplicate"),
+            (Action::MoveTabLeft, icons::LEFT, "Move left"),
+            (Action::MoveTabRight, icons::RIGHT, "Move right"),
+            (Action::SaveOutput, icons::FOLDER, "Save the output"),
+            (Action::CloseOtherTabs, icons::TRASH, "Close the others"),
+            (Action::CloseTab, icons::CLOSE, "Close"),
         ];
         let theme = self.theme.clone();
         let kit = Kit::new(ui, &theme);
@@ -316,11 +320,14 @@ impl App {
         let rect = Rect::from_min_size(pos2(at.x.min(layout.window.right() - 222.0), top), vec2(210.0, height));
         kit.hit(rect, "tab menu");
         self.sheet(ui, layout, rect);
-        for (i, (action, words)) in ITEMS.into_iter().enumerate() {
-            let row = Rect::from_min_size(rect.min + vec2(8.0, 8.0 + i as f32 * 32.0), vec2(rect.width() - 16.0, 32.0));
+        let row_at = |i: usize| Rect::from_min_size(rect.min + vec2(8.0, 8.0 + i as f32 * 32.0), vec2(rect.width() - 16.0, 32.0));
+        let under = (0..ITEMS.len()).map(row_at).find(|row| ui.rect_contains_pointer(*row));
+        ui.painter().add(kit.drop("menu drop", under, 4, Sort::Lens));
+        for (i, (action, art, words)) in ITEMS.into_iter().enumerate() {
+            let row = row_at(i);
             let response = kit.hit(row, ("menu", words));
-            kit.pen.fill(row, 4, fade(theme.raised, kit.ease((words, "hover"), response.hovered())));
-            kit.pen.text(row.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, words, kit.font(12.0), theme.text);
+            kit.icon(row.left_center() + vec2(18.0, 0.0), art, if under == Some(row) { theme.text } else { theme.muted });
+            kit.pen.text(row.left_center() + vec2(36.0, 0.0), Align2::LEFT_CENTER, words, kit.font(12.0), theme.text);
             if response.clicked() {
                 self.active = tab.min(self.tabs.len().saturating_sub(1));
                 // The colours are quicker to go through with the menu open.
@@ -356,10 +363,9 @@ impl App {
         }
 
         let kit = Kit::new(ui, &theme);
-        kit.pen.icon(rect.left_center() + vec2(20.0, 0.0), icons::SEARCH, if nothing { theme.bad } else { theme.muted });
+        kit.icon(rect.left_center() + vec2(20.0, 0.0), icons::SEARCH, if nothing { theme.bad } else { theme.muted });
         let button = |i: usize| Rect::from_center_size(rect.right_center() - vec2(20.0 + i as f32 * 32.0, 0.0), vec2(28.0, 28.0));
-        const UP: icons::Art = &["...x...", "..x.x..", ".x...x.", "x.....x"];
-        if kit.icon_button(button(2), "older", UP, "Older  Enter").clicked() {
+        if kit.icon_button(button(2), "older", icons::UP, "Older  Enter").clicked() {
             search_again(self, true);
         }
         if kit.icon_button(button(1), "newer", icons::DOWN, "Newer  Shift+Enter").clicked() {

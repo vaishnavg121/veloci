@@ -274,7 +274,8 @@ impl View {
         }
         ui.set_cursor_icon(CursorIcon::PointingHand);
         // The address in full, because the text on screen may say something else.
-        response.clone().on_hover_text(&address);
+        let place = Rect::from_center_size(response.hover_pos().unwrap_or(area.min), vec2(0.0, cell.size.y + 8.0));
+        crate::ui::pixel::tip(&response.clone().with_new_rect(place), &address);
         if response.clicked() {
             asks.push(Ask::Open(address));
         }

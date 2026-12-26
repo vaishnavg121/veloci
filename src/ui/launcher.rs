@@ -1,15 +1,17 @@
 //! The launcher rises from the bottom, as in Caelestia. Type to find a shell,
 //! a tab, an action or a colour scheme. `>` shows only actions.
 
-use eframe::egui::{Color32, Rect, Ui, pos2, vec2};
+use eframe::egui::{Rect, Ui, pos2, vec2};
 
 use super::field;
-use super::pixel::{Kit, icons};
+use super::glass::Sort;
+use super::icons;
+use super::pixel::Kit;
 use super::window::Layout;
 use crate::actions::{ACTIONS, Action};
 use crate::app::App;
 use crate::panes::Split;
-use crate::theme::{SCHEMES, fade, hex};
+use crate::theme::{SCHEMES, mix};
 
 #[derive(Default)]
 pub struct Launcher {
@@ -131,24 +133,28 @@ impl App {
         let mut launched = None;
         {
             let kit = Kit::new(ui, &theme);
+            let row_at =
+                |slot: usize| Rect::from_min_size(rect.min + vec2(8.0, 8.0 + slot as f32 * ROW), vec2(rect.width() - 16.0, ROW));
+            // Moves along with the panel while that rises.
+            let chosen = (shown > 0 && come >= 1.0 - 1e-3).then(|| row_at(state.chosen - first));
+            if come < 1.0 - 1e-3 && shown > 0 {
+                kit.glass("chosen still", row_at(state.chosen - first), 4, Sort::Gel(theme.accent, 0.3));
+            }
+            ui.painter().add(kit.drop("chosen", chosen, 4, Sort::Gel(theme.accent, 0.3)));
             for (slot, index) in (first..first + shown).enumerate() {
                 let entry = &entries[index];
-                let row = Rect::from_min_size(rect.min + vec2(8.0, 8.0 + slot as f32 * ROW), vec2(rect.width() - 16.0, ROW));
+                let row = row_at(slot);
                 let response = kit.hit(row, ("entry", slot));
                 if response.hovered() && pointer_moved {
                     state.chosen = index;
                 }
                 let on = index == state.chosen;
-                if on {
-                    kit.pen.fill(row, 4, theme.accent);
-                }
-                let ink = if on { theme.on_accent } else { theme.text };
-                let quiet = if on { fade(theme.on_accent, 0.75) } else { theme.muted };
+                let ink = if on { theme.text } else { mix(theme.muted, theme.text, 0.75) };
+                let quiet = if on { theme.text } else { theme.muted };
                 let spot = row.left_center() + vec2(24.0, 0.0);
                 match &entry.does {
                     Does::Open(index) => {
-                        let (art, tile) = self.profiles[*index].icon();
-                        kit.pen.art(spot, art, |c| if c == b'b' { hex(tile) } else { Color32::WHITE });
+                        kit.pen.tile(spot, self.profiles[*index].icon(), 1.0);
                     }
                     Does::Scheme(name) => {
                         let scheme = crate::theme::Theme::named(name);
@@ -160,9 +166,9 @@ impl App {
                             );
                         }
                     }
-                    Does::Tab(_) => kit.pen.icon(spot, icons::WINDOW, quiet),
-                    Does::Type(_) => kit.pen.icon(spot, icons::COMMAND, quiet),
-                    Does::Act(action) => kit.pen.icon(spot, action_icon(*action), quiet),
+                    Does::Tab(_) => kit.icon(spot, icons::WINDOW, quiet),
+                    Does::Type(_) => kit.icon(spot, icons::LAUNCHER, quiet),
+                    Does::Act(action) => kit.icon(spot, action_icon(*action), quiet),
                 }
                 let keys = kit.pen.text(
                     row.right_center() - vec2(12.0, 0.0),
@@ -183,13 +189,15 @@ impl App {
                 }
             }
             let input = Rect::from_min_max(pos2(rect.left() + 10.0, rect.bottom() - 48.0), rect.max - vec2(10.0, 10.0));
-            kit.pen.fill(input, 5, theme.raised);
-            kit.pen.icon(input.left_center() + vec2(22.0, 0.0), icons::SEARCH, theme.muted);
+            kit.glass("launcher well", input, 5, Sort::Well);
+            kit.icon(input.left_center() + vec2(22.0, 0.0), icons::SEARCH, theme.muted);
         }
         let line = Rect::from_min_max(pos2(rect.left() + 54.0, rect.bottom() - 42.0), rect.max - vec2(22.0, 16.0));
         let font = Kit::new(ui, &theme).font(13.0);
         let response = field(ui, line, "launcher", &mut state.text, "Search, or > for actions", font, &theme);
-        response.request_focus();
+        if !self.closing {
+            response.request_focus();
+        }
         if response.changed() {
             state.chosen = 0;
         }
@@ -208,18 +216,20 @@ fn action_icon(action: Action) -> icons::Art {
         }
         Action::ClosePane | Action::CloseTab | Action::CloseOtherTabs | Action::Quit => icons::CLOSE,
         Action::Find => icons::SEARCH,
-        Action::Settings | Action::SettingsFile => icons::GEAR,
+        Action::Settings | Action::SettingsFile => icons::SETTINGS,
         Action::NewAdminWindow => icons::SHIELD,
         Action::NewWindow | Action::Dashboard | Action::NextTab | Action::PreviousTab | Action::LastTab => icons::WINDOW,
         Action::Copy | Action::Paste | Action::SelectAll | Action::DuplicateTab => icons::COPY,
-        Action::RenameTab | Action::ColorTab | Action::NextScheme => icons::PENCIL,
+        Action::RenameTab => icons::PENCIL,
+        Action::ColorTab | Action::NextScheme => icons::SPARK,
         Action::ClearBuffer => icons::TRASH,
         Action::SaveOutput => icons::FOLDER,
         Action::RestartShell => icons::REFRESH,
         Action::Broadcast => icons::CAST,
         Action::AlwaysOnTop => icons::PIN,
         Action::ToggleMilo | Action::PetMilo => icons::HEART,
-        Action::MoreScenery | Action::LessScenery | Action::FocusMode => icons::EYE,
+        Action::ToggleScenery | Action::MoreScenery | Action::LessScenery => icons::SCENERY,
+        Action::FocusMode => icons::EYE,
         Action::Fullscreen | Action::ZoomPane | Action::BiggerText | Action::SmallerText | Action::ResetText => icons::MAXIMIZE,
         _ => icons::RIGHT,
     }

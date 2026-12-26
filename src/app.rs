@@ -144,6 +144,16 @@ pub struct App {
     pub glass: Glass,
     /// Where the light that shines on the glass is.
     pub light: egui::Pos2,
+    /// Clicks that still send ripples through the glass.
+    pub ripples: Vec<(egui::Pos2, Instant)>,
+    /// When a band of light started to sweep over the glass.
+    pub sweep: Option<Instant>,
+    /// When the overlay opened.
+    pub opened: Instant,
+    /// How much of the background is there, from 0 to 1, while it comes or goes.
+    pub scene: f32,
+    /// A folder, when its git branch was read, and that branch.
+    pub branch: (String, Instant, Option<String>),
     pub clipboard: Option<arboard::Clipboard>,
     pub gauges: crate::ui::dashboard::Gauges,
     pub window: Option<platform::Window>,
@@ -199,6 +209,11 @@ impl App {
             scenery: Scenery::default(),
             glass: Glass::default(),
             light: egui::Pos2::ZERO,
+            ripples: Vec::new(),
+            sweep: Some(now),
+            opened: now,
+            scene: 1.0,
+            branch: (String::new(), now, None),
             clipboard: arboard::Clipboard::new().ok(),
             gauges: Default::default(),
             window,
@@ -238,6 +253,11 @@ impl App {
 
     // ---- Settings ----
 
+    /// What is behind the text. The picture stays until it has faded out.
+    pub fn behind(&self) -> Backdrop {
+        if self.config.background || self.scene > 0.0 { self.config.backdrop } else { Backdrop::Plain }
+    }
+
     /// Brings the window in line with the settings.
     fn apply_looks(&mut self, ctx: &egui::Context, everything: bool) {
         let old = &self.saved_config;
@@ -245,7 +265,7 @@ impl App {
             ctx.set_fonts(fonts::load(&self.config.font));
         }
         self.theme = Theme::named(&self.config.scheme);
-        if self.config.backdrop == Backdrop::Picture
+        if self.behind() == Backdrop::Picture
             && self.config.colors_from_picture
             && let Some(seed) = self.scenery.seed(&self.config.picture)
         {
@@ -565,6 +585,7 @@ impl App {
             self.built += 1;
             self.rain = false;
             if done.took > Duration::from_secs(2) {
+                self.sweep = Some(self.now);
                 self.milo.react(Short::Done, self.now);
                 if here {
                     self.say(&format!("Done in {took}."), 5.0);
@@ -621,11 +642,18 @@ impl App {
 
     // ---- Keyboard ----
 
+    /// Someone types into a field of the interface. What is sliding away no
+    /// longer counts.
+    fn captured(&self) -> bool {
+        self.overlay.is_some() && !self.closing || self.find.as_ref().is_some_and(|find| find.typing)
+    }
+
     fn keyboard(&mut self, ui: &mut Ui) {
         let events = ui.input(|input| input.events.clone());
-        // Someone types into a field of the interface.
-        let captured = self.overlay.is_some() || self.find.as_ref().is_some_and(|find| find.typing);
         for event in events {
+            // Asked for each one: Esc may have closed what the next letters
+            // would otherwise go to.
+            let captured = self.captured();
             match event {
                 Event::Key { key, physical_key, pressed: true, modifiers, repeat, .. } => {
                     self.milo.wake(self.now);
@@ -665,7 +693,7 @@ impl App {
             }
         }
         let dropped: Vec<_> = ui.input(|input| input.raw.dropped_files.iter().map(|file| file.path().to_owned()).collect());
-        if !dropped.is_empty() && !captured {
+        if !dropped.is_empty() && !self.captured() {
             let linux = self.focused().is_some_and(|pane| matches!(pane.profile.kind, Kind::Wsl(_)));
             let paths: Vec<String> = dropped.iter().map(|path| path_to_type(&path.to_string_lossy(), linux)).collect();
             self.milo.react(Short::Paste, self.now);
@@ -771,6 +799,7 @@ impl App {
 
     pub fn open(&mut self, overlay: Overlay) {
         self.overlay = Some(overlay);
+        self.opened = self.now;
         self.closing = false;
         self.shown = 0.0;
     }
@@ -918,8 +947,15 @@ impl App {
             Action::BiggerText => self.zoom(1.0),
             Action::SmallerText => self.zoom(-1.0),
             Action::ResetText => self.config.font_size = Config::default().font_size,
-            Action::MoreScenery => self.config.scenery = (self.config.scenery + 10.0).min(100.0),
-            Action::LessScenery => self.config.scenery = (self.config.scenery - 10.0).max(0.0),
+            Action::ToggleScenery => {
+                self.config.background = !self.config.background;
+                self.sweep = Some(self.now);
+            }
+            Action::MoreScenery | Action::LessScenery => {
+                let by = if action == Action::MoreScenery { 10.0 } else { -10.0 };
+                self.config.scenery = (self.config.scenery + by).clamp(0.0, 100.0);
+                self.config.background = true;
+            }
             Action::Launcher => {
                 self.toggle(matches!(self.overlay, Some(Overlay::Launcher(_))), Overlay::Launcher(Launcher::default()))
             }
@@ -1031,7 +1067,7 @@ impl App {
                 ui.ctx().request_repaint();
             }
             if !single {
-                self.pane_edge(ui, layout, id, rect.shrink(missing * 24.0), id == focus);
+                self.pane_edge(ui, id, rect.shrink(missing * 24.0), id == focus);
             }
             let text = rect.shrink(self.config.padding).max_size(rect);
             let pane = self.panes.get_mut(&id).expect("every leaf has a pane");
@@ -1137,12 +1173,13 @@ impl eframe::App for App {
 
         let window = ui.max_rect();
         let layout = self.layout(ui, window);
-        self.move_light(ui, &layout);
+        self.prepare_glass(ui, &layout);
         self.paint_backdrop(ui, &layout);
         self.show_panes(ui, &layout);
         self.paint_window(ui, &layout);
         self.show_find(ui, &layout);
         self.show_overlay(ui, &layout);
+        self.show_tip(ui, &layout);
         crate::ui::window::resize_edges(ui, window);
 
         if ctx.input(|input| input.viewport().close_requested()) && !self.quitting {

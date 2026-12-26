@@ -4,19 +4,21 @@
 //! The window is "frameless": Windows draws nothing, so dragging, resizing and
 //! the three buttons are handled here.
 
-use std::time::Duration;
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use eframe::egui::{
-    self, Align2, Color32, CursorIcon, IconData, Painter, PointerButton, Pos2, Rect, ResizeDirection, Sense, Ui, ViewportCommand,
-    pos2, vec2,
+    self, Align2, Color32, CursorIcon, IconData, Id, Painter, PointerButton, Pos2, Rect, ResizeDirection, Sense, Ui,
+    ViewportCommand, pos2, vec2,
 };
 
 use super::backdrop::{GROUND, World};
-use super::glass::Slab;
-use super::pixel::{Kit, Pen, art_pixel, icons};
+use super::glass::{RIPPLE, Room, SWEEP, Sort};
+use super::icons;
+use super::pixel::{Kit, Pen, Tip, art_pixel, tip};
 use crate::actions::Action;
-use crate::app::{App, Overlay, Pane};
+use crate::app::{App, Overlay, Pane, duration_words};
 use crate::config::{Backdrop, MiloSize, Motion};
 use crate::milo::mood::{Act, Lasting, Short};
 use crate::milo::sprite::{self, HEIGHT, Move, WIDTH, pose};
@@ -33,6 +35,10 @@ const GRIP: f32 = 5.0;
 /// The widest and the narrowest a tab gets.
 const WIDE: f32 = 200.0;
 const NARROW: f32 = 44.0;
+/// Space around the bar's islands and between them, and a button's width.
+const EDGE: f32 = 8.0;
+const GAP: f32 = 8.0;
+const CELL: f32 = 34.0;
 
 /// Where everything goes.
 pub struct Layout {
@@ -46,17 +52,6 @@ pub struct Layout {
     pub stage: Rect,
     /// An art pixel of the landscape and of Milo.
     pub px: f32,
-}
-
-/// What a piece of glass is for. That decides how thick and how clear it is.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Sort {
-    Sheet,
-    Bar,
-    Bubble,
-    Lens,
-    /// A split pane, and whether it has the keyboard.
-    Pane(bool),
 }
 
 /// Milo's way across the stage.
@@ -112,7 +107,10 @@ impl App {
 
     pub fn paint_backdrop(&mut self, ui: &Ui, layout: &Layout) {
         let scene = layout.window;
-        let kind = self.config.backdrop;
+        let still = self.config.motion == Motion::Off;
+        self.scene =
+            ui.ctx().animate_bool_with_time(Id::unique("background"), self.config.background, if still { 0.0 } else { 0.4 });
+        let kind = self.behind();
         let around = self.around();
         let clock = platform::now();
         let hours = clock.hour as f32 + clock.minute as f32 / 60.0;
@@ -164,7 +162,8 @@ impl App {
             self.paint_scene(ui, layout, texture, whole);
         }
         let drawn = kind == Backdrop::Landscape || kind == Backdrop::Picture && self.scenery.problem().is_some();
-        if !drawn && layout.stage.height() > 0.0 {
+        let bare = if drawn { 1.0 - self.scene } else { 1.0 };
+        if bare > 0.0 && layout.stage.height() > 0.0 {
             // Something to stand on.
             let ground = layout.stage.bottom() - GROUND as f32 * layout.px;
             let line = |from: f32, rows: f32, color| {
@@ -172,7 +171,7 @@ impl App {
                 pen.painter.rect_filled(
                     Rect::from_min_max(pos2(scene.left(), top), pos2(scene.right(), top + rows * layout.px)),
                     0,
-                    color,
+                    fade(color, bare),
                 );
             };
             let body = self.theme.milo.body;
@@ -180,12 +179,14 @@ impl App {
             line(2.0, 1.0, mix(self.theme.background, body, 0.58));
             line(3.0, GROUND as f32 - 3.0, mix(self.theme.background, body, 0.33));
         }
+        // The window is one thick piece of glass. The scenery bends at its edge.
+        Kit::new(ui, &self.theme).glass("window", scene, 0, Sort::Frame);
     }
 
     /// Lays the scenery over the glass, faint enough to stay behind the text.
     /// Towards the ground, where Milo lives and no text comes, it gets stronger.
     fn paint_scene(&self, ui: &Ui, layout: &Layout, texture: egui::TextureId, whole: Rect) {
-        let shown = self.config.scenery / 100.0;
+        let shown = self.config.scenery / 100.0 * self.scene;
         let color = |shown: f32| Color32::from_white_alpha((shown * 255.0) as u8);
         // Even at 100 it stays see-through, or text would be hard to read.
         let (behind_text, ground) = (color(shown * 0.7), color((shown * 1.7).min(0.92)));
@@ -224,79 +225,64 @@ impl App {
         }
     }
 
-    /// A piece of glass with a shadow, as one shape.
-    fn slab(&self, ui: &Ui, id: impl egui::AsIdSalt, rect: Rect, round: usize, kind: Sort) -> egui::Shape {
-        let pen = Pen::new(ui);
-        let t = &self.theme;
-        let rect = pen.snap(rect);
-        let id = ui.scope_id().with(id);
-        let base = Slab {
-            rect,
-            round,
-            px: pen.px,
-            tint: t.surface,
-            cover: 0.5,
-            blur: 18.0,
-            bevel: 16.0,
-            bend: 22.0,
-            shine: if t.light { Color32::WHITE } else { mix(Color32::WHITE, t.accent, 0.12) },
-            gleam: 1.0,
+    /// Tells all glass in this frame about the light, the ripples and the rain.
+    pub fn prepare_glass(&mut self, ui: &Ui, layout: &Layout) {
+        self.move_light(ui, layout);
+        let still = self.config.motion == Motion::Off;
+        let clicked = ui.input(|input| if input.pointer.any_pressed() { input.pointer.interact_pos() } else { None });
+        if let Some(at) = clicked.filter(|_| !still) {
+            self.ripples.push((at, self.now));
+        }
+        let since = |at: Instant| (self.now - at).as_secs_f32();
+        self.ripples.retain(|(_, at)| since(*at) < RIPPLE);
+        self.sweep = self.sweep.filter(|at| since(*at) < SWEEP && !still);
+        let room = Room {
+            glass: self.glass.clone(),
             light: self.light,
+            ripples: self.ripples.iter().map(|(at, when)| (*at, since(*when))).collect(),
+            sweep: self.sweep.map(|at| since(at) / SWEEP),
+            opening: (self.overlay.is_some() && !still)
+                .then(|| since(self.opened) / SWEEP)
+                .filter(|part| *part < 1.0 && !self.closing),
+            wet: ui.ctx().animate_bool_with_time(Id::unique("rain"), self.rain, if still { 0.0 } else { 1.5 }),
+            time: if still { 5.0 } else { (self.now - self.started).as_secs_f32() },
+            still,
         };
-        let (slab, shadow) = match kind {
-            // Holds text over text, so it needs more frost and more tint.
-            Sort::Sheet => (
-                Slab { tint: t.background, cover: if t.light { 0.6 } else { 0.4 }, blur: 30.0, bevel: 24.0, bend: 40.0, ..base },
-                0.1,
-            ),
-            Sort::Bar => (Slab { cover: 0.24, ..base }, 0.055),
-            Sort::Bubble => (Slab { tint: t.background, cover: 0.4, blur: 10.0, bevel: 10.0, bend: 14.0, ..base }, 0.05),
-            // A lens that slides over the bar.
-            Sort::Lens => (Slab { tint: t.text, cover: 0.09, blur: 0.0, bevel: 12.0, bend: 14.0, gleam: 1.15, ..base }, 0.0),
-            Sort::Pane(marked) => {
-                let shine = if marked { mix(t.accent, Color32::WHITE, 0.15) } else { base.shine };
-                let gleam = if marked { 1.5 } else { 0.7 };
-                (Slab { tint: t.background, cover: 0.1, blur: 0.0, bevel: 16.0, bend: 20.0, shine, gleam, ..base }, 0.03)
-            }
-        };
-        let mut shapes = Vec::new();
-        if shadow > 0.0 {
-            shapes.push(pen.shadow(rect, round, shadow));
+        if !room.ripples.is_empty() || room.sweep.is_some() || room.opening.is_some() {
+            ui.ctx().request_repaint();
         }
-        shapes.push(self.glass.shape(id, slab));
-        egui::Shape::Vec(shapes)
-    }
-
-    /// Puts glass on the screen, or a tint where the graphics card can't.
-    pub fn paint_glass(&self, ui: &Ui, layout: &Layout, id: impl egui::AsIdSalt, rect: Rect, round: usize, kind: Sort) {
-        if self.glass.works() {
-            ui.painter().add(self.slab(ui, id, rect, round, kind));
-            return;
-        }
-        let pen = Pen::new(ui);
-        let (tint, alpha) = match kind {
-            Sort::Sheet => (self.theme.surface, 0.93),
-            Sort::Bar | Sort::Bubble => (self.theme.surface, 0.8),
-            Sort::Lens => (self.theme.text, 0.1),
-            Sort::Pane(_) => (self.theme.background, 0.25),
-        };
-        if let Some((texture, whole)) = self.scenery.frost(layout.window, layout.px, self.config.backdrop)
-            && kind == Sort::Sheet
-        {
-            pen.picture(rect, round, texture, whole);
-        }
-        pen.fill(rect, round, fade(tint, alpha));
-        pen.outline(rect, round, if kind == Sort::Pane(true) { self.theme.accent } else { fade(self.theme.text, 0.14) });
+        ui.ctx().data_mut(|data| data.insert_temp(Id::NULL, room));
     }
 
     /// The panel that pop-ups are made of.
     pub fn sheet(&self, ui: &Ui, layout: &Layout, rect: Rect) {
-        self.paint_glass(ui, layout, "sheet", rect, ROUND, Sort::Sheet);
+        // Without the graphics card, a picture that was blurred beforehand helps.
+        if !self.glass.works()
+            && let Some((texture, whole)) = self.scenery.frost(layout.window, layout.px, self.behind())
+        {
+            Pen::new(ui).picture(rect, ROUND, texture, whole);
+        }
+        Kit::new(ui, &self.theme).glass("sheet", rect, ROUND, Sort::Sheet);
+    }
+
+    /// Words next to whatever the mouse is on.
+    pub fn show_tip(&self, ui: &Ui, layout: &Layout) {
+        let Some(tip) = Tip::now(ui) else { return };
+        let kit = Kit::new(ui, &self.theme);
+        let galley = kit.pen.painter.layout(tip.words, kit.font(12.0), self.theme.text, 360.0);
+        let size = galley.size() + vec2(22.0, 14.0);
+        let window = layout.window.shrink(6.0);
+        let below = tip.beside.bottom() + 8.0;
+        let top = if below + size.y > window.bottom() { tip.beside.top() - 8.0 - size.y } else { below };
+        let left = (tip.beside.center().x - size.x / 2.0).min(window.right() - size.x).max(window.left());
+        let rect = Rect::from_min_size(pos2(left, top), size);
+        kit.glass("tip", rect, 4, Sort::Bubble);
+        kit.pen.painter.galley(rect.min + vec2(11.0, 7.0), galley, self.theme.text);
     }
 
     /// The edge of a pane in a split tab. The scenery bends along it.
-    pub fn pane_edge(&self, ui: &Ui, layout: &Layout, id: PaneId, rect: Rect, marked: bool) {
-        self.paint_glass(ui, layout, ("pane", id), rect, ROUND, Sort::Pane(marked));
+    pub fn pane_edge(&self, ui: &Ui, id: PaneId, rect: Rect, marked: bool) {
+        Kit::new(ui, &self.theme).glass(("pane", id), rect, ROUND, Sort::Pane(marked));
     }
 
     /// What is drawn over a pane: its progress, and how far you scrolled back.
@@ -315,11 +301,14 @@ impl App {
             let font = kit.font(12.0);
             let width = kit.pen.painter.layout_no_wrap(words.clone(), font, theme.text).size().x + 44.0;
             let pill = Rect::from_min_size(rect.max - vec2(width + 12.0, 38.0), vec2(width, 26.0));
-            let response = kit.hit(pill, ("back", id)).on_hover_text("Go to the newest output");
-            kit.pen.fill(pill, 4, if response.hovered() { theme.accent } else { theme.raised });
-            let ink = if response.hovered() { theme.on_accent } else { theme.text };
+            let response = kit.hit(pill, ("back", id));
+            tip(&response, "Go to the newest output");
+            kit.glass(("back glass", id), pill, 4, Sort::Bubble);
+            let on = kit.ease(("back hover", id), response.hovered());
+            kit.pen.painter.add(kit.slab(("back gel", id), pill, 4, Sort::Gel(theme.accent, 0.85), on));
+            let ink = mix(theme.text, theme.on_accent, on);
             kit.pen.text(pill.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, words, kit.font(12.0), ink);
-            kit.pen.icon(pill.right_center() - vec2(17.0, 0.0), icons::DOWN, ink);
+            kit.pen.icon(pill.right_center() - vec2(17.0, 0.0), icons::DOWN, ink, ink);
             if response.clicked() {
                 session.term.lock().scroll_display(Scroll::Bottom);
             }
@@ -351,113 +340,196 @@ impl App {
     pub fn paint_window(&mut self, ui: &mut Ui, layout: &Layout) {
         if !self.focus_mode {
             self.top_bar(ui, layout);
+            self.status(ui, layout);
         }
         self.stage(ui, layout);
     }
 
-    /// Milo's face, your tabs, the tools, the clock and the window's buttons.
+    /// Islands of glass: Milo's face, your tabs, the tools, the clock and the
+    /// window's buttons.
     fn top_bar(&mut self, ui: &Ui, layout: &Layout) {
         let theme = self.theme.clone();
         let kit = Kit::new(ui, &theme);
         let bar = Rect::from_min_max(layout.window.min, pos2(layout.window.right(), layout.hole.top()));
         let middle = bar.center().y;
         self.drag_area(ui, bar, "bar");
-        // Two pieces of glass float over the scenery. How wide they are is known
-        // once their contents are drawn, so keep their places for now.
-        let (left_glass, right_glass) = (ui.painter().add(egui::Shape::Noop), ui.painter().add(egui::Shape::Noop));
+        let island = |left: f32, right: f32| Rect::from_min_max(pos2(left, middle - 20.0), pos2(right, middle + 20.0));
 
         // His face opens the dashboard.
-        let logo = Rect::from_center_size(pos2(bar.left() + 34.0, middle), vec2(40.0, 32.0));
-        let response = kit.hit(logo, "logo").on_hover_text(self.tip("Dashboard", Action::Dashboard));
-        kit.pen.fill(logo, 4, fade(theme.raised, kit.ease("logo hover", response.hovered())));
+        let logo = island(bar.left() + EDGE, bar.left() + EDGE + 48.0);
+        let response = kit.hit(logo, "logo");
+        tip(&response, &self.tip("Dashboard", Action::Dashboard));
+        kit.glass("logo glass", logo, ROUND, Sort::Bar);
+        let near = kit.ease("logo hover", response.hovered());
+        kit.pen.painter.add(kit.slab("logo lens", logo.shrink(4.0), 4, Sort::Lens, near));
         let blink = (self.now - self.started).as_millis() / 110 % 40 == 39;
-        face(&kit.pen, logo.center(), if blink { 6 } else { 0 }, &theme);
+        let down = if response.is_pointer_button_down_on() { kit.pen.px } else { 0.0 };
+        face(&kit.pen, logo.center() + vec2(0.0, down), if blink { 6 } else { 0 }, &theme);
         if response.clicked() {
             self.run(ui.ctx(), Action::Dashboard);
         }
 
-        let right = self.window_buttons(ui, &kit, bar);
-        let right = self.tools(ui, &kit, pos2(right, middle));
-        self.tab_row(ui, layout, &kit, Rect::from_min_max(pos2(logo.right() + 8.0, bar.top()), pos2(right - 24.0, bar.bottom())));
-
-        let (top, bottom) = (middle - 20.0, middle + 20.0);
-        let left_side = Rect::from_min_max(pos2(bar.left() + 8.0, top), pos2(self.picker_at + 72.0, bottom));
-        let right_side = Rect::from_min_max(pos2(right - 8.0, top), pos2(bar.right() - 8.0, bottom));
-        for (place, name, rect) in [(left_glass, "left glass", left_side), (right_glass, "right glass", right_side)] {
-            let shape = if self.glass.works() {
-                self.slab(ui, name, rect, ROUND, Sort::Bar)
-            } else {
-                egui::Shape::rect_filled(rect, 0, fade(theme.surface, 0.8))
-            };
-            ui.painter().set(place, shape);
+        let mut right = self.window_buttons(ui, &kit, bar);
+        if bar.width() > 760.0 {
+            let clock = platform::now();
+            let time = format!("{:02}:{:02}", clock.hour, clock.minute);
+            let spot = island(right - GAP - 74.0, right - GAP);
+            kit.glass("clock glass", spot, ROUND, Sort::Bar);
+            let response = kit.hit(spot, "clock");
+            tip(&response, &clock.date);
+            let ink = mix(theme.muted, theme.text, kit.ease("clock hover", response.hovered()));
+            kit.pen.text(spot.center(), Align2::CENTER_CENTER, time, kit.font(13.0), ink);
+            if response.clicked() {
+                self.run(ui.ctx(), Action::Dashboard);
+            }
+            right = spot.left();
         }
+        let right = self.tools(ui, &kit, pos2(right - GAP, middle), bar.width() > 640.0);
+
+        // How wide the tabs are is known once they are drawn, so this keeps a
+        // place for the glass under them.
+        let under = ui.painter().add(egui::Shape::Noop);
+        let left = logo.right() + GAP;
+        let row = Rect::from_min_max(pos2(left + 4.0, bar.top()), pos2(right - 24.0, bar.bottom()));
+        let end = self.tab_row(ui, &kit, row);
+        ui.painter().set(under, kit.slab("tabs glass", island(left, end + 4.0), ROUND, Sort::Bar, 1.0));
     }
 
     /// Minimize, maximize and close. Returns where they start.
     fn window_buttons(&self, ui: &Ui, kit: &Kit, bar: Rect) -> f32 {
-        let theme = kit.theme;
-        let mut x = bar.right() - 12.0;
         let maximized = ui.input(|input| input.viewport().maximized.unwrap_or(false));
-        let middle = if maximized { icons::RESTORE } else { icons::MAXIMIZE };
+        let (middle, words) = if maximized { (icons::RESTORE, "Restore") } else { (icons::MAXIMIZE, "Maximize") };
         let buttons = [
-            ("close", icons::CLOSE, ViewportCommand::Close),
-            ("maximize", middle, ViewportCommand::Maximized(!maximized)),
-            ("minimize", icons::MINIMIZE, ViewportCommand::Minimized(true)),
+            ("Minimize", icons::MINIMIZE, ViewportCommand::Minimized(true)),
+            (words, middle, ViewportCommand::Maximized(!maximized)),
+            ("Close", icons::CLOSE, ViewportCommand::Close),
         ];
-        for (name, art, command) in buttons {
-            let rect = Rect::from_center_size(pos2(x - 17.0, bar.center().y), vec2(34.0, 28.0));
-            let response = kit.hit(rect, name);
-            let on = kit.ease((name, "hover"), response.hovered());
-            let (fill, ink) = if name == "close" { (hex(0xc4424f), Color32::WHITE) } else { (theme.raised, theme.text) };
-            kit.pen.fill(rect, 4, fade(fill, on));
-            kit.pen.icon(rect.center(), art, mix(theme.muted, ink, on));
+        let size = vec2(buttons.len() as f32 * CELL + 8.0, 40.0);
+        let all = Rect::from_center_size(pos2(bar.right() - EDGE - size.x / 2.0, bar.center().y), size);
+        kit.glass("window glass", all, ROUND, Sort::Bar);
+        let (drop, red) = (ui.painter().add(egui::Shape::Noop), ui.painter().add(egui::Shape::Noop));
+        let (mut near, mut closing) = (None, None);
+        for (i, (name, art, command)) in buttons.into_iter().enumerate() {
+            let rect = Rect::from_min_size(all.min + vec2(4.0 + i as f32 * CELL, 4.0), vec2(CELL, 32.0));
+            let response = kit.bare_button(rect, name, art, "");
+            if response.hovered() {
+                *(if i == 2 { &mut closing } else { &mut near }) = Some(rect);
+            }
             if response.clicked() {
                 ui.ctx().send_viewport_cmd(command);
             }
-            x -= 36.0;
         }
-        x
+        ui.painter().set(drop, kit.drop("window drop", near, 4, Sort::Lens));
+        ui.painter().set(red, kit.drop("close drop", closing, 4, Sort::Gel(hex(0xd0454f), 0.8)));
+        all.left()
     }
 
-    /// The clock, the buttons for find, launcher and settings, and signs for
-    /// anything unusual. `at` is their right end. Returns where they start.
-    fn tools(&mut self, ui: &Ui, kit: &Kit, at: Pos2) -> f32 {
-        let theme = kit.theme;
-        let line = Rect::from_center_size(at - vec2(8.0, 0.0), vec2(kit.pen.px, 16.0));
-        kit.pen.fill(line, 0, theme.line);
-        let clock = platform::now();
-        let time = format!("{:02}:{:02}", clock.hour, clock.minute);
-        let time = kit.pen.text(at - vec2(22.0, 0.0), Align2::RIGHT_CENTER, time, kit.font(13.0), theme.muted);
-        let mut x = time.left() - 10.0;
-        let mut spot = || {
-            x -= 34.0;
-            Rect::from_center_size(pos2(x + 17.0, at.y), vec2(32.0, 28.0))
+    /// The buttons you use most, and signs for anything unusual. `at` is their
+    /// right end. Returns where they start.
+    fn tools(&mut self, ui: &Ui, kit: &Kit, at: Pos2, roomy: bool) -> f32 {
+        let (scenery, words) = if self.config.background {
+            (icons::SCENERY, "Turn the background off")
+        } else {
+            (icons::SCENERY_OFF, "Turn the background on")
         };
-        let buttons = [
-            (icons::GEAR, "Settings", Action::Settings),
-            (icons::COMMAND, "Launcher", Action::Launcher),
-            (icons::SEARCH, "Find in the output", Action::Find),
-        ];
-        for (art, tip, action) in buttons {
-            if kit.icon_button(spot(), tip, art, &self.tip(tip, action)).clicked() {
-                self.run(ui.ctx(), action);
-            }
-        }
         let zoomed = self.tabs.get(self.active).is_some_and(|tab| tab.zoomed);
-        let signs = [
-            (self.is_admin, icons::SHIELD, "This window runs as administrator", None),
-            (self.broadcast, icons::CAST, "Typing goes to every pane. Click to stop.", Some(Action::Broadcast)),
-            (zoomed, icons::MAXIMIZE, "Other panes are hidden. Click to show them.", Some(Action::ZoomPane)),
+        // The signs are only there when they mean something.
+        let all = [
+            (self.is_admin, true, icons::SHIELD, "This window runs as administrator", None),
+            (self.broadcast, true, icons::CAST, "Typing goes to every pane. Click to stop.", Some(Action::Broadcast)),
+            (zoomed, true, icons::EYE_OFF, "Other panes are hidden. Click to show them.", Some(Action::ZoomPane)),
+            (true, false, icons::SEARCH, "Find in the output", Some(Action::Find)),
+            (roomy, false, icons::SPLIT_RIGHT, "Split pane", Some(Action::SplitAuto)),
+            (true, false, scenery, words, Some(Action::ToggleScenery)),
+            (true, false, icons::LAUNCHER, "Launcher", Some(Action::Launcher)),
+            (true, false, icons::SETTINGS, "Settings", Some(Action::Settings)),
         ];
-        for (_, art, tip, action) in signs.into_iter().filter(|sign| sign.0) {
-            let rect = spot();
-            let response = kit.hit(rect, tip).on_hover_text(tip);
-            kit.pen.icon(rect.center(), art, theme.accent);
+        let shown: Vec<_> = all.into_iter().filter(|button| button.0).collect();
+        let width = shown.len() as f32 * CELL + 8.0;
+        let island = Rect::from_min_size(pos2(at.x - width, at.y - 20.0), vec2(width, 40.0));
+        kit.glass("tools glass", island, ROUND, Sort::Bar);
+        let drop = ui.painter().add(egui::Shape::Noop);
+        let mut near = None;
+        for (i, (_, sign, art, words, action)) in shown.into_iter().enumerate() {
+            let rect = Rect::from_min_size(island.min + vec2(4.0 + i as f32 * CELL, 4.0), vec2(CELL, 32.0));
+            let tip = action.map_or_else(|| words.to_owned(), |action| self.tip(words, action));
+            let response = kit.bare_button(rect, words, art, &tip);
+            if sign {
+                kit.pen.fill(Rect::from_center_size(rect.center_bottom() - vec2(0.0, 3.0), vec2(8.0, 2.0)), 0, kit.theme.warn);
+            }
+            if response.hovered() {
+                near = Some(rect);
+            }
             if let (true, Some(action)) = (response.clicked(), action) {
                 self.run(ui.ctx(), action);
             }
         }
-        x
+        ui.painter().set(drop, kit.drop("tools drop", near, 4, Sort::Lens));
+        island.left()
+    }
+
+    /// Where you are, on small pieces of glass near the ground: the folder, the
+    /// git branch, and how the last command went.
+    fn status(&mut self, ui: &Ui, layout: &Layout) {
+        let around = self.around();
+        // The laboratory stands there while tests run.
+        let wanted = layout.stage.height() > 0.0 && layout.window.width() > 700.0 && around != Lasting::Testing;
+        let on = ui.ctx().animate_bool_with_time(ui.scope_id().with("status"), wanted, 0.2);
+        let Some(folder) = self.focused().and_then(Pane::session).and_then(|session| session.folder.clone()) else { return };
+        if on <= 0.01 {
+            return;
+        }
+        if self.branch.0 != folder || self.now - self.branch.1 > Duration::from_secs(2) {
+            self.branch = (folder.clone(), self.now, branch_of(&folder));
+        }
+        let theme = self.theme.clone();
+        let kit = Kit::new(ui, &theme);
+        let mut pills = vec![(icons::FOLDER, short_path(&folder), format!("{folder}\nClick to copy"), theme.accent)];
+        if let Some(branch) = &self.branch.2 {
+            pills.push((icons::BRANCH, branch.clone(), format!("On the git branch {branch}\nClick to copy"), theme.accent));
+        }
+        if let Some(done) = self.recent.front() {
+            let (art, color) = match done.code {
+                _ if done.stopped => (icons::CROSS, theme.warn),
+                None | Some(0) => (icons::CHECK, theme.good),
+                Some(_) => (icons::CROSS, theme.bad),
+            };
+            let words = duration_words(done.took);
+            pills.push((art, words, format!("{}\nClick for your latest commands", done.command), color));
+        }
+        // The campfire stays free.
+        let mut x = layout.stage.left() + if self.behind() == Backdrop::Landscape { 52.0 * layout.px } else { 14.0 };
+        let end = layout.stage.left() + layout.stage.width() * 0.62;
+        for (i, (art, words, more, color)) in pills.into_iter().enumerate() {
+            let words: String = if words.chars().count() > 30 { words.chars().take(29).chain(['…']).collect() } else { words };
+            let galley = kit.pen.painter.layout_no_wrap(words.clone(), kit.font(12.0), theme.text);
+            let icon = 15.0 * kit.pen.fine;
+            let size = vec2(galley.size().x + icon + 30.0, 30.0);
+            let rect = Rect::from_min_size(pos2(x, layout.stage.bottom() - 10.0 - size.y), size);
+            if rect.right() > end {
+                break;
+            }
+            let response = kit.hit(rect, ("status", i));
+            tip(&response, &more);
+            let near = kit.ease(("status hover", i), response.hovered());
+            kit.pen.painter.add(kit.slab(("status glass", i), rect, ROUND, Sort::Bar, on));
+            kit.pen.painter.add(kit.slab(("status lens", i), rect.shrink(3.0), 4, Sort::Lens, near * on));
+            let ink = if matches!(art, icons::CHECK | icons::CROSS) { color } else { mix(theme.muted, theme.text, near) };
+            kit.pen.icon(rect.left_center() + vec2(12.0 + icon / 2.0, 0.0), art, fade(ink, on), fade(color, on));
+            let at = pos2(rect.left() + icon + 19.0, rect.center().y - galley.size().y / 2.0);
+            kit.pen.painter.galley_with_override_text_color(at, galley, fade(mix(theme.muted, theme.text, 0.6 + 0.4 * near), on));
+            if response.clicked() {
+                match i {
+                    0 => self.set_clipboard(folder.clone()),
+                    _ if art == icons::BRANCH => self.set_clipboard(words),
+                    _ => self.run(ui.ctx(), Action::Dashboard),
+                }
+                if self.overlay.is_none() {
+                    self.say("Copied.", 1.5);
+                }
+            }
+            x = rect.right() + GAP;
+        }
     }
 
     /// Moves the window when dragged, and maximizes it when double-clicked.
@@ -471,11 +543,11 @@ impl App {
         }
     }
 
-    fn tab_row(&mut self, ui: &Ui, layout: &Layout, kit: &Kit, row: Rect) {
+    fn tab_row(&mut self, ui: &Ui, kit: &Kit, row: Rect) -> f32 {
         let theme = kit.theme;
         // Tabs get narrower as there are more of them, down to their icon. When
         // even that doesn't fit, a part of them shows, with the active one in it.
-        let room = (row.width() - 100.0).max(NARROW);
+        let room = (row.width() - 76.0).max(NARROW);
         let count = self.tabs.len();
         let wide = (room / count.max(1) as f32).clamp(NARROW, WIDE);
         let fitting = ((room / wide) as usize).clamp(1, count.max(1));
@@ -493,7 +565,7 @@ impl App {
         };
         let (fast, slow) = (glide("front", 0.11), glide("back", 0.24));
         let mark = Rect::from_min_max(pos2(fast.min(slow), top), pos2(fast.max(slow) + wide - 4.0, top + 32.0));
-        self.paint_glass(ui, layout, "active tab", mark, 4, Sort::Lens);
+        kit.pen.painter.add(kit.slab("active tab", mark, 4, Sort::Lens, 1.0));
         let line =
             Rect::from_min_max(pos2(mark.left() + 10.0, mark.bottom() - kit.pen.px), pos2(mark.right() - 10.0, mark.bottom()));
         kit.pen.fill(line, 0, theme.accent);
@@ -512,12 +584,13 @@ impl App {
         let end = row.left() + (last - first) as f32 * wide;
         let buttons = [(icons::PLUS, "New tab", Action::NewTab), (icons::DOWN, "Choose a shell", Action::PickProfile)];
         for (i, (art, tip, action)) in buttons.into_iter().enumerate() {
-            let at = Rect::from_min_size(pos2(end + 2.0 + i as f32 * 32.0, row.center().y - 14.0), vec2(30.0, 28.0));
+            let at = Rect::from_min_size(pos2(end + 2.0 + i as f32 * 32.0, row.center().y - 16.0), vec2(32.0, 32.0));
             if kit.icon_button(at, tip, art, &self.tip(tip, action)).clicked() {
                 self.run(ui.ctx(), action);
             }
         }
         self.picker_at = end;
+        end + 68.0
     }
 
     fn tip(&self, words: &str, action: Action) -> String {
@@ -537,7 +610,7 @@ impl App {
         let slow = |run: &crate::session::Running| run.since.elapsed() > Duration::from_millis(600);
         let busy = panes.iter().any(|id| self.panes[id].session().is_some_and(|s| s.running.as_ref().is_some_and(slow)));
         let folder = pane.session().and_then(|session| session.folder.clone()).unwrap_or_default();
-        let (art, tile) = pane.profile.icon();
+        let icon = pane.profile.icon();
 
         let response = ui.interact(cell, ui.scope_id().with(("tab", index)), Sense::CLICK | Sense::DRAG);
         // Also true over the tab's own close button.
@@ -546,7 +619,7 @@ impl App {
             kit.pen.fill(cell, 4, fade(theme.text, 0.06 * kit.ease(("tab hover", index), near)));
         }
         let center = pos2(cell.left() + if cell.width() < 70.0 { cell.width() / 2.0 } else { 20.0 }, cell.center().y);
-        kit.pen.art(center, art, |c| if c == b'b' { hex(tile) } else { Color32::WHITE });
+        kit.pen.tile(center, icon, if active || near { 1.0 } else { 0.8 });
         if let Some(color) = color {
             let line = Rect::from_min_size(cell.min + vec2(10.0, 0.0), vec2(cell.width() - 20.0, kit.pen.px));
             kit.pen.fill(line, 0, theme.ansi[color as usize]);
@@ -571,10 +644,10 @@ impl App {
 
         let more = if panes.len() > 1 { format!("\n{} panes", panes.len()) } else { String::new() };
         let folder = if folder.is_empty() { folder } else { format!("\n{folder}") };
-        let response = response.on_hover_text(format!("{title}{folder}{more}"));
+        tip(&response, &format!("{title}{folder}{more}"));
         let mut close = response.middle_clicked();
         if closable && near {
-            let cross = Rect::from_center_size(cell.right_center() - vec2(17.0, 0.0), vec2(24.0, 24.0));
+            let cross = Rect::from_center_size(cell.right_center() - vec2(18.0, 0.0), vec2(26.0, 24.0));
             close |= kit.icon_button(cross, &format!("close tab {index}"), icons::CLOSE, "").clicked();
         }
         if response.clicked() {
@@ -672,7 +745,7 @@ impl App {
         if let Some(problem) = &self.store.problem {
             return Some(problem.clone());
         }
-        if self.config.backdrop == Backdrop::Picture
+        if self.behind() == Backdrop::Picture
             && let Some(problem) = self.scenery.problem()
         {
             return Some(format!("The background picture {problem}"));
@@ -690,7 +763,7 @@ impl App {
         job.wrap = egui::text::TextWrapping::truncate_at_width(layout.hole.width() * 0.6);
         let galley = kit.pen.painter.layout_job(job);
         let rect = align.anchor_size(at, galley.size() + vec2(24.0, 14.0));
-        self.paint_glass(ui, layout, "bubble", rect, 4, Sort::Bubble);
+        kit.glass("bubble", rect, 4, Sort::Bubble);
         // The little tail that points at him.
         let px = kit.pen.px;
         let side = if align == Align2::RIGHT_CENTER { 1.0 } else { -1.0 };
@@ -758,7 +831,7 @@ fn face(pen: &Pen, center: Pos2, frame: usize, theme: &Theme) {
     let rows: Vec<String> =
         (9..20).map(|y| String::from_utf8_lossy(&grid.0[y][8..24]).replace('s', if y > 17 { "." } else { "s" })).collect();
     let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
-    pen.art(center, &rows, |letter| ink(letter, theme));
+    pen.art(center, pen.px, &rows, |letter| ink(letter, theme));
 }
 
 /// The icon in the taskbar and the title of the window.
@@ -805,6 +878,32 @@ pub fn resize_edges(ui: &Ui, window: Rect) {
     }
 }
 
+/// The branch that a folder is on, if git looks after it.
+fn branch_of(folder: &str) -> Option<String> {
+    let git = Path::new(folder).ancestors().map(|above| above.join(".git")).find(|git| git.exists())?;
+    // In a worktree, `.git` is a file that says where the real folder is.
+    let git = match std::fs::read_to_string(&git) {
+        Ok(text) => git.parent()?.join(text.strip_prefix("gitdir:")?.trim()),
+        Err(_) => git,
+    };
+    let head = std::fs::read_to_string(git.join("HEAD")).ok()?;
+    let head = head.trim();
+    // Without a branch it is the long number of a commit.
+    Some(head.strip_prefix("ref: refs/heads/").map_or_else(|| head.chars().take(7).collect(), str::to_owned))
+}
+
+/// The last two parts of a path, which is enough to know where you are.
+fn short_path(path: &str) -> String {
+    let parts: Vec<&str> = path.split(['/', '\\']).filter(|part| !part.is_empty()).collect();
+    let mark = if path.contains('\\') { "\\" } else { "/" };
+    match parts.as_slice() {
+        [] => path.to_owned(),
+        [.., above, last] => format!("{above}{mark}{last}"),
+        [only] if path.starts_with('/') => format!("/{only}"),
+        [only] => (*only).to_owned(),
+    }
+}
+
 pub fn thousands(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::new();
@@ -842,6 +941,25 @@ mod tests {
     #[test]
     fn groups_digits() {
         assert_eq!([thousands(7), thousands(1234), thousands(1_234_567)], ["7", "1,234", "1,234,567"]);
+    }
+
+    #[test]
+    fn paths_get_short() {
+        let short = [r"C:\Users\me\code\veloci", "/home/me/code", "/tmp", "C:\\", "/"].map(short_path);
+        assert_eq!(short, [r"code\veloci", "me/code", "/tmp", "C:", "/"]);
+    }
+
+    #[test]
+    fn finds_the_branch() {
+        let folder = std::env::temp_dir().join(format!("veloci-git-{}", std::process::id()));
+        let inside = folder.join("src/deep");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(folder.join(".git")).unwrap();
+        std::fs::write(folder.join(".git/HEAD"), "ref: refs/heads/feature/glass\n").unwrap();
+        assert_eq!(branch_of(&inside.to_string_lossy()).as_deref(), Some("feature/glass"));
+        std::fs::write(folder.join(".git/HEAD"), "0123456789abcdef\n").unwrap();
+        assert_eq!(branch_of(&inside.to_string_lossy()).as_deref(), Some("0123456"));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

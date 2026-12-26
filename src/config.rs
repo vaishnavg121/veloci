@@ -41,6 +41,8 @@ pub struct Config {
     pub hidden_profiles: Vec<String>,
 
     pub scheme: String,
+    /// The button in the bar turns this on and off.
+    pub background: bool,
     pub backdrop: Backdrop,
     pub picture: String,
     pub pixelate_picture: bool,
@@ -95,6 +97,7 @@ impl Default for Config {
             default_profile: String::new(),
             hidden_profiles: Vec::new(),
             scheme: "Milo".into(),
+            background: true,
             backdrop: Backdrop::Landscape,
             picture: String::new(),
             pixelate_picture: true,
@@ -129,6 +132,10 @@ impl Default for Config {
 impl Config {
     /// Puts numbers from a hand-edited file back into a range that works.
     fn tidy(mut self) -> Self {
+        // "Nothing" used to be a choice of its own.
+        if self.backdrop == Backdrop::Plain {
+            (self.background, self.backdrop) = (false, Backdrop::Landscape);
+        }
         self.glass = self.glass.clamp(0.0, 100.0);
         self.scenery = self.scenery.clamp(0.0, 100.0);
         self.font_size = self.font_size.clamp(8.0, 40.0);

@@ -2,6 +2,7 @@
 //!
 //! - `pixel` draws panels, icons and controls.
 //! - `backdrop` is the landscape or picture behind the glass.
+//! - `icons` has the pictures for `pixel`, made by `assets/tools/icons.py`.
 //! - `glass` bends and blurs what is behind a panel.
 //! - `window` is the bar, the frame, the window buttons and Milo's stage.
 //! - `launcher`, `dashboard`, `settings` and `dialogs` open on top.
@@ -10,6 +11,7 @@ pub mod backdrop;
 pub mod dashboard;
 pub mod dialogs;
 pub mod glass;
+pub mod icons;
 pub mod launcher;
 pub mod pixel;
 pub mod settings;

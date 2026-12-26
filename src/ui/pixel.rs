@@ -2,11 +2,13 @@
 //! controls made of them. Everything snaps to one grid of square "art pixels".
 
 use eframe::egui::{
-    Align2, AsIdSalt, Color32, FontFamily, FontId, Mesh, Painter, Pos2, Rect, Response, Sense, Shape, TextureId, Ui, Vec2, pos2,
+    Align2, AsIdSalt, Color32, FontFamily, FontId, Id, Mesh, Painter, Pos2, Rect, Response, Sense, Shape, TextureId, Ui, pos2,
     vec2,
 };
 
-use crate::theme::{Theme, fade, mix};
+use super::glass::{Room, Sort};
+use super::icons;
+use crate::theme::{Theme, fade, hex, mix};
 
 /// Draws with art pixels of a fixed size.
 #[derive(Clone)]
@@ -14,11 +16,19 @@ pub struct Pen {
     pub painter: Painter,
     /// Size of one art pixel, a whole number of screen pixels.
     pub px: f32,
+    /// The smaller pixels of icons, so that they can show more.
+    pub fine: f32,
 }
 
 /// Size of an art pixel for panels and icons at this screen scale.
 pub fn art_pixel(pixels_per_point: f32, wanted: f32) -> f32 {
     (wanted * pixels_per_point).round().max(1.0) / pixels_per_point
+}
+
+/// Icons are drawn for one screen pixel each at 100%. In between they would get
+/// uneven, so this keeps to whole numbers.
+fn fine_pixel(pixels_per_point: f32) -> f32 {
+    (pixels_per_point + 0.75).floor().max(1.0) / pixels_per_point
 }
 
 /// How far a round corner of `radius` steps comes in, row by row from the edge.
@@ -30,7 +40,8 @@ fn inset(radius: usize, row: usize) -> f32 {
 
 impl Pen {
     pub fn new(ui: &Ui) -> Self {
-        Self { painter: ui.painter().clone(), px: art_pixel(ui.ctx().pixels_per_point(), 2.0) }
+        let scale = ui.ctx().pixels_per_point();
+        Self { painter: ui.painter().clone(), px: art_pixel(scale, 2.0), fine: fine_pixel(scale) }
     }
 
     /// Moves a position onto the screen's pixel grid.
@@ -58,12 +69,13 @@ impl Pen {
     }
 
     pub fn fill(&self, rect: Rect, radius: usize, color: Color32) {
-        if color.a() == 0 {
-            return;
+        if color.a() > 0 {
+            self.painter.add(self.filled(rect, radius, color));
         }
-        for strip in self.strips(self.snap(rect), radius) {
-            self.painter.rect_filled(strip, 0, color);
-        }
+    }
+
+    pub fn filled(&self, rect: Rect, radius: usize, color: Color32) -> Shape {
+        Shape::Vec(self.strips(self.snap(rect), radius).into_iter().map(|strip| Shape::rect_filled(strip, 0, color)).collect())
     }
 
     /// The same shape filled with part of a picture that covers `whole`.
@@ -78,13 +90,18 @@ impl Pen {
 
     /// A line one art pixel wide, just inside the shape's edge.
     pub fn outline(&self, rect: Rect, radius: usize, color: Color32) {
+        self.painter.add(self.outlined(rect, radius, color));
+    }
+
+    pub fn outlined(&self, rect: Rect, radius: usize, color: Color32) -> Shape {
         let rect = self.snap(rect);
         let px = self.px;
         let most = (rect.width().min(rect.height()) / 2.0 / px).max(0.0) as usize;
         let radius = radius.min(most);
         let band = radius as f32 * px;
-        let block = |x0: f32, y0: f32, x1: f32, y1: f32| {
-            self.painter.rect_filled(Rect::from_min_max(pos2(x0, y0), pos2(x1, y1)), 0, color);
+        let mut shapes = Vec::new();
+        let mut block = |x0: f32, y0: f32, x1: f32, y1: f32| {
+            shapes.push(Shape::rect_filled(Rect::from_min_max(pos2(x0, y0), pos2(x1, y1)), 0, color));
         };
         block(rect.left(), rect.top() + band, rect.left() + px, rect.bottom() - band);
         block(rect.right() - px, rect.top() + band, rect.right(), rect.bottom() - band);
@@ -102,6 +119,7 @@ impl Pen {
             block(rect.left() + px, rect.top(), rect.right() - px, rect.top() + px);
             block(rect.left() + px, rect.bottom() - px, rect.right() - px, rect.bottom());
         }
+        Shape::Vec(shapes)
     }
 
     /// A soft shadow around a shape, in steps of one art pixel.
@@ -117,15 +135,35 @@ impl Pen {
         Shape::Vec(shapes)
     }
 
-    /// Pixel art in one colour, centred. Any letter but `.` is a pixel.
-    pub fn icon(&self, center: Pos2, art: &[&str], color: Color32) {
-        self.art(center, art, |_| color);
+    /// An icon: `x` in the main colour, `o` fainter and `a` in the accent colour.
+    pub fn icon(&self, center: Pos2, art: icons::Art, color: Color32, accent: Color32) {
+        self.art(center, self.fine, art, |c| match c {
+            b'a' => accent,
+            b'o' => fade(color, 0.45),
+            _ => color,
+        });
     }
 
-    /// Pixel art in several colours, centred.
-    pub fn art(&self, center: Pos2, art: &[&str], ink: impl Fn(u8) -> Color32) {
-        let width = art.first().map_or(0, |row| row.len()) as f32 * self.px;
-        let size = vec2(width, art.len() as f32 * self.px);
+    /// A shell's tile, lit from above. `strength` fades it, from 0 to 1.
+    pub fn tile(&self, center: Pos2, (art, color): (icons::Art, u32), strength: f32) {
+        let color = hex(color);
+        self.art(center, self.fine, art, |c| {
+            let ink = match c {
+                b'b' => color,
+                b'h' => mix(color, Color32::WHITE, 0.45),
+                b'd' => mix(color, Color32::BLACK, 0.28),
+                _ => Color32::WHITE,
+            };
+            fade(ink, strength)
+        });
+    }
+
+    /// Pixel art in several colours, centred. Any letter but `.` is a pixel.
+    pub fn art(&self, center: Pos2, px: f32, art: &[&str], ink: impl Fn(u8) -> Color32) {
+        let width = art.first().map_or(0, |row| row.len()) as f32 * px;
+        let size = vec2(width, art.len() as f32 * px);
+        // As one mesh, because lines as thin as a pixel may get lost as rectangles.
+        let mut mesh = Mesh::default();
         let corner = self.snap(Rect::from_min_size(center - size / 2.0, size)).min;
         for (y, row) in art.iter().enumerate() {
             let row = row.as_bytes();
@@ -137,12 +175,13 @@ impl Pen {
                     x += 1;
                 }
                 if row[start] != b'.' {
-                    let min = corner + vec2(start as f32, y as f32) * self.px;
-                    let size = vec2((x - start) as f32, 1.0) * self.px;
-                    self.painter.rect_filled(Rect::from_min_size(min, size), 0, ink(row[start]));
+                    let min = corner + vec2(start as f32, y as f32) * px;
+                    let size = vec2((x - start) as f32, 1.0) * px;
+                    mesh.add_colored_rect(Rect::from_min_size(min, size), ink(row[start]));
                 }
             }
         }
+        self.painter.add(Shape::mesh(mesh));
     }
 
     pub fn text(&self, at: Pos2, align: Align2, text: impl ToString, font: FontId, color: Color32) -> Rect {
@@ -187,11 +226,58 @@ pub struct Kit<'a> {
     pub pen: Pen,
     pub theme: &'a Theme,
     pub scale: f32,
+    pub room: Room,
+}
+
+/// Words that show up next to something under the mouse.
+#[derive(Clone)]
+pub struct Tip {
+    pub beside: Rect,
+    pub words: String,
+    id: Id,
+    since: f64,
+    seen: f64,
+}
+
+/// Shows `words` when the mouse has been on something for a moment.
+pub fn tip(response: &Response, words: &str) {
+    if !response.hovered() || words.is_empty() {
+        return;
+    }
+    let ctx = &response.ctx;
+    let (now, moving) = ctx.input(|input| (input.time, input.pointer.any_down()));
+    let old = ctx.data(|data| data.get_temp::<Tip>(Id::NULL));
+    let since = match old {
+        // Going from one button to the next, there is no new wait.
+        Some(old) if now - old.seen < 0.25 && !moving => {
+            if old.id == response.id || now - old.since > WAIT {
+                old.since
+            } else {
+                now
+            }
+        }
+        _ => now,
+    };
+    ctx.data_mut(|data| {
+        data.insert_temp(Id::NULL, Tip { beside: response.rect, words: words.to_owned(), id: response.id, since, seen: now });
+    });
+    ctx.request_repaint_after(std::time::Duration::from_secs_f64((since + WAIT - now).max(0.02)));
+}
+
+const WAIT: f64 = 0.4;
+
+impl Tip {
+    /// The one to show now, if any.
+    pub fn now(ui: &Ui) -> Option<Self> {
+        let now = ui.input(|input| input.time);
+        ui.ctx().data(|data| data.get_temp::<Self>(Id::NULL)).filter(|tip| tip.seen == now && now - tip.since >= WAIT)
+    }
 }
 
 impl<'a> Kit<'a> {
     pub fn new(ui: &'a Ui, theme: &'a Theme) -> Self {
-        Self { ui, pen: Pen::new(ui), theme, scale: ui.ctx().pixels_per_point() }
+        let room = ui.ctx().data(|data| data.get_temp::<Room>(Id::NULL)).unwrap_or_default();
+        Self { ui, pen: Pen::new(ui), theme, scale: ui.ctx().pixels_per_point(), room }
     }
 
     pub fn font(&self, size: f32) -> FontId {
@@ -207,12 +293,25 @@ impl<'a> Kit<'a> {
         self.ui.ctx().animate_bool_with_time(self.ui.scope_id().with(id), on, 0.12)
     }
 
-    pub fn icon_button(&self, rect: Rect, id: &str, art: &[&str], tip: &str) -> Response {
+    pub fn icon(&self, center: Pos2, art: icons::Art, color: Color32) {
+        self.pen.icon(center, art, color, self.theme.accent);
+    }
+
+    /// Something to press, without a shape of its own: for places where one drop
+    /// of glass moves between several of them.
+    pub fn bare_button(&self, rect: Rect, id: &str, art: icons::Art, words: &str) -> Response {
         let response = self.hit(rect, id);
         let on = self.ease((id, "hover"), response.hovered());
-        self.pen.fill(rect, 4, fade(self.theme.raised, on));
-        self.pen.icon(rect.center(), art, mix(self.theme.muted, self.theme.text, on));
-        if tip.is_empty() { response } else { response.on_hover_text(tip) }
+        let down = if response.is_pointer_button_down_on() { self.pen.px } else { 0.0 };
+        self.icon(rect.center() + vec2(0.0, down), art, mix(self.theme.muted, self.theme.text, 0.35 + 0.65 * on));
+        tip(&response, words);
+        response
+    }
+
+    pub fn icon_button(&self, rect: Rect, id: &str, art: icons::Art, words: &str) -> Response {
+        let hovered = self.ui.rect_contains_pointer(rect);
+        self.pen.painter.add(self.slab((id, "lens"), rect, 4, Sort::Lens, self.ease((id, "near"), hovered)));
+        self.bare_button(rect, id, art, words)
     }
 
     /// A button with words. `strong` is for the one that matters most.
@@ -220,82 +319,51 @@ impl<'a> Kit<'a> {
         let response = self.hit(rect, id);
         let on = self.ease((id, "hover"), response.hovered());
         let t = self.theme;
-        let (fill, ink) =
-            if strong { (mix(t.accent, t.text, on * 0.25), t.on_accent) } else { (mix(t.raised, t.text, on * 0.12), t.text) };
-        self.pen.fill(rect, 4, fill);
-        self.pen.text(rect.center(), Align2::CENTER_CENTER, text, self.font(12.0), ink);
+        let (color, cover, ink) =
+            if strong { (t.accent, 0.82 + 0.1 * on, t.on_accent) } else { (t.text, 0.07 + 0.09 * on, t.text) };
+        self.glass((id, "gel"), rect, 4, Sort::Gel(color, cover));
+        let down = if response.is_pointer_button_down_on() { self.pen.px } else { 0.0 };
+        self.pen.text(rect.center() + vec2(0.0, down), Align2::CENTER_CENTER, text, self.font(12.0), ink);
         response
     }
 
     pub fn toggle(&self, rect: Rect, id: impl AsIdSalt + Copy, on: bool) -> bool {
         let response = self.hit(rect, id);
-        let t = self.theme;
         let at = self.ease((id, "on"), on);
-        self.pen.fill(rect, 5, mix(t.raised, t.accent, at));
-        let knob = rect.height() - 4.0 * self.pen.px;
-        let x = rect.left() + 2.0 * self.pen.px + at * (rect.width() - knob - 4.0 * self.pen.px);
-        let knob = Rect::from_min_size(pos2(x, rect.top() + 2.0 * self.pen.px), Vec2::splat(knob));
-        self.pen.fill(knob, 3, mix(t.muted, t.on_accent, at));
+        self.glass((id, "well"), rect, 5, Sort::Well);
+        self.pen.painter.add(self.slab((id, "liquid"), rect, 5, Sort::Gel(self.theme.accent, 0.8), at));
+        let size = vec2(rect.height() + 2.0 * self.pen.px, rect.height() + 1.0 * self.pen.px);
+        let x = rect.left() + rect.height() / 2.0 + at * (rect.width() - rect.height());
+        self.glass((id, "bead"), Rect::from_center_size(pos2(x, rect.center().y), size), 5, Sort::Bead);
         response.clicked()
     }
 
-    /// A bar of blocks to drag along. Returns the new value while it changes.
-    pub fn slider(&self, rect: Rect, id: impl AsIdSalt, value: f32, range: std::ops::RangeInclusive<f32>) -> Option<f32> {
+    /// A glass tube, filled up to a part of it from 0 to 1. Returns where it ends.
+    pub fn tube(&self, rect: Rect, id: impl AsIdSalt + Copy, full: f32, color: Color32) -> f32 {
+        self.glass((id, "well"), rect, 3, Sort::Well);
+        let inner = rect.shrink(self.pen.px);
+        let end = inner.left() + inner.width() * full.clamp(0.0, 1.0);
+        if end - inner.left() > 2.0 * self.pen.px {
+            self.glass((id, "liquid"), inner.with_max_x(end), 2, Sort::Gel(color, 0.85));
+        }
+        end
+    }
+
+    /// A tube with a bead to drag along. Returns the new value while it changes.
+    pub fn slider(&self, rect: Rect, id: impl AsIdSalt + Copy, value: f32, range: std::ops::RangeInclusive<f32>) -> Option<f32> {
         let response = self.ui.interact(rect, self.ui.scope_id().with(id), Sense::CLICK | Sense::DRAG);
         let (low, high) = (*range.start(), *range.end());
-        let t = self.theme;
-        let px = self.pen.px;
-        let count = (rect.width() / (4.0 * px)) as usize;
-        let filled = ((value - low) / (high - low) * count as f32).round() as usize;
-        for i in 0..count {
-            let on = i < filled;
-            let tall = if i + 1 == filled { 8.0 } else { 4.0 } * px;
-            let block =
-                Rect::from_center_size(pos2(rect.left() + (i as f32 * 4.0 + 1.5) * px, rect.center().y), vec2(3.0 * px, tall));
-            self.pen.fill(block, 0, if on { t.accent } else { t.raised });
-        }
+        let bead = vec2(16.0, 20.0);
+        let way = rect.shrink2(vec2(bead.x / 2.0, 0.0));
+        let part = ((value - low) / (high - low)).clamp(0.0, 1.0);
+        let line = Rect::from_center_size(rect.center(), vec2(rect.width(), 10.0));
+        let x = way.left() + part * way.width();
+        self.tube(line, id, (x - line.left()) / line.width(), self.theme.accent);
+        let grown = self.ease((id, "near"), response.hovered() || response.dragged()) * self.pen.px;
+        self.glass((id, "bead"), Rect::from_center_size(pos2(x, rect.center().y), bead).expand(grown), 4, Sort::Bead);
         let pointer = response.interact_pointer_pos().filter(|_| response.dragged() || response.clicked())?;
-        let part = ((pointer.x - rect.left()) / (count as f32 * 4.0 * px)).clamp(0.0, 1.0);
-        Some(low + part * (high - low))
+        Some(low + ((pointer.x - way.left()) / way.width()).clamp(0.0, 1.0) * (high - low))
     }
-}
-
-/// Icons, one letter for each art pixel.
-#[rustfmt::skip]
-pub mod icons {
-    pub type Art = &'static [&'static str];
-    pub const PLUS: Art = &["...x...", "...x...", "...x...", "xxxxxxx", "...x...", "...x...", "...x..."];
-    pub const DOWN: Art = &["x.....x", ".x...x.", "..x.x..", "...x..."];
-    pub const RIGHT: Art = &["x...", ".x..", "..x.", "...x", "..x.", ".x..", "x..."];
-    pub const CLOSE: Art = &["x.....x", ".x...x.", "..x.x..", "...x...", "..x.x..", ".x...x.", "x.....x"];
-    pub const MINIMIZE: Art = &[".......", ".......", ".......", "xxxxxxx", ".......", ".......", "......."];
-    pub const MAXIMIZE: Art = &["xxxxxxx", "x.....x", "x.....x", "x.....x", "x.....x", "x.....x", "xxxxxxx"];
-    pub const RESTORE: Art = &["..xxxxx", "..x...x", "xxxxx.x", "x...x.x", "x...xxx", "x...x..", "xxxxx.."];
-    pub const SEARCH: Art = &[".xxxx....", "x....x...", "x....x...", "x....x...", "x....x...", ".xxxx....", ".....xx..", "......xx.", ".......xx"];
-    pub const GEAR: Art = &["...xxx...", ".xx.x.xx.", ".x.....x.", "x..xxx..x", "xx.x.x.xx", "x..xxx..x", ".x.....x.", ".xx.x.xx.", "...xxx..."];
-    pub const COMMAND: Art = &["x........", ".x.......", "..x......", "...x.....", "..x......", ".x.......", "x...xxxxx"];
-    pub const SPLIT_RIGHT: Art = &["xxxxxxxxx", "x...x...x", "x...x...x", "x...x...x", "x...x...x", "x...x...x", "xxxxxxxxx"];
-    pub const SPLIT_DOWN: Art = &["xxxxxxxxx", "x.......x", "x.......x", "xxxxxxxxx", "x.......x", "x.......x", "xxxxxxxxx"];
-    pub const SHIELD: Art = &["....x....", ".xxxxxxx.", ".xxxx..x.", ".xxxx..x.", ".xxxx..x.", ".x..xxxx.", "..x.xxx..", "...xxx...", "....x...."];
-    pub const FOLDER: Art = &[".xxx.....", "x...xxxx.", "x.......x", "x.......x", "x.......x", "x.......x", ".xxxxxxx."];
-    pub const PIN: Art = &["..xxxxx..", "...xxx...", "...xxx...", "..xxxxx..", ".xxxxxxx.", "....x....", "....x....", "....x...."];
-    pub const COPY: Art = &["xxxxxx...", "x....x...", "x..xxxxxx", "x..x....x", "x..x....x", "xxxx....x", "...x....x", "...xxxxxx"];
-    pub const PENCIL: Art = &[".......x.", "......x.x", ".....x.x.", "....x.x..", "...x.x...", "..x.x....", ".x.x.....", ".xx......"];
-    pub const TRASH: Art = &["...xxx...", "xxxxxxxxx", ".........", ".xxxxxxx.", ".x.x.x.x.", ".x.x.x.x.", ".x.x.x.x.", ".xxxxxxx."];
-    pub const EYE: Art = &["..xxxxx..", ".x.....x.", "x..xxx..x", "x..xxx..x", "x..xxx..x", ".x.....x.", "..xxxxx.."];
-    pub const CAST: Art = &["x.......x", "x.x...x.x", "x.x.x.x.x", "x.x...x.x", "x.......x", "....x....", "....x....", "...xxx..."];
-    pub const HEART: Art = &[".xx...xx.", "xxxx.xxxx", "xxxxxxxxx", "xxxxxxxxx", ".xxxxxxx.", "..xxxxx..", "...xxx...", "....x...."];
-    pub const REFRESH: Art = &["..xxxx..x", ".x....x.x", "x......xx", "x....xxxx", "x........", "x.......x", ".x.....x.", "..xxxxx.."];
-    pub const WINDOW: Art = &["xxxxxxxxx", "xxxxxxxxx", "x.......x", "x.......x", "x.......x", "x.......x", "xxxxxxxxx"];
-
-    // Shells. b is the tile, w the drawing on it.
-    pub const POWERSHELL: Art = &[".bbbbbbbbbbb.", "bbbbbbbbbbbbb", "bbbwwbbbbbbbb", "bbbbwwbbbbbbb", "bbbbbwwbbbbbb", "bbbbbbwwbbbbb", "bbbbbwwbbbbbb", "bbbbwwbbbbbbb", "bbbwwbbwwwwbb", "bbbbbbbbbbbbb", ".bbbbbbbbbbb."];
-    pub const PROMPT: Art = &[".bbbbbbbbbbb.", "bbbbbbbbbbbbb", "bbbbbbbbbbbbb", "bbwwbbwbbwbbb", "bwbbbbbbbbwbb", "bwbbbbbbbbbwb", "bwbbbbbbbbbbw", "bbwwbbwbbbbbb", "bbbbbbbbbbbbb", "bbbbbbbbbbbbb", ".bbbbbbbbbbb."];
-    pub const LINUX: Art = &[".bbbbbbbbbbb.", "bbbbbbbbbbbbb", "bbbbbbbbbbbbb", "bbbbbbbbbbbbb", "bbwwbbbwbbbbb", "bwbbwbwbbbbbb", "bwbbbwwbbbbbb", "bbbbbbbbwwwbb", "bbbbbbbbbbbbb", "bbbbbbbbbbbbb", ".bbbbbbbbbbb."];
-    pub const GIT: Art = &[".bbbbbbbbbbb.", "bbbbbbbbbbbbb", "bbbwwbbbbbbbb", "bbbwwbbbbbbbb", "bbbbwbbbwwbbb", "bbbbwbbbwwbbb", "bbbbwwwwwbbbb", "bbbbwbbbbbbbb", "bbbwwbbbbbbbb", "bbbwwbbbbbbbb", ".bbbbbbbbbbb."];
-    pub const TOOLS: Art = &[".bbbbbbbbbbb.", "bbbbbbbbbbbbb", "bbbbwbbbwbbbb", "bbbwbbbbbwbbb", "bbwbbbwbbbwbb", "bwbbbbwbbbbwb", "bbwbbbwbbbwbb", "bbbwbbbbbwbbb", "bbbbwbbbwbbbb", "bbbbbbbbbbbbb", ".bbbbbbbbbbb."];
-    pub const REMOTE: Art = &[".bbbbbbbbbbb.", "bbbbbbbbbbbbb", "bbwwwwwwwwwbb", "bbwbbbbbbbwbb", "bbwbwbwbbbwbb", "bbwbbbbbbbwbb", "bbwwwwwwwwwbb", "bbbbbbwbbbbbb", "bbwwwwwwwwwbb", "bbbbbbbbbbbbb", ".bbbbbbbbbbb."];
-    pub const OTHER: Art = &[".bbbbbbbbbbb.", "bbbbbbbbbbbbb", "bbbbbbbbbbbbb", "bbwbbbwbbbbbb", "bbbwbwbbbbbbb", "bbbbwbbbbbbbb", "bbbwbwbbbbbbb", "bbwbbbwbwwwbb", "bbbbbbbbbbbbb", "bbbbbbbbbbbbb", ".bbbbbbbbbbb."];
 }
 
 #[cfg(test)]

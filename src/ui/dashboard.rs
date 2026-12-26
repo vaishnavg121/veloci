@@ -6,13 +6,13 @@ use std::time::{Duration, Instant};
 use eframe::egui::{Align2, Rect, Ui, pos2, vec2};
 use sysinfo::System;
 
-use super::pixel::{Kit, heading};
+use super::glass::Sort;
+use super::pixel::{Kit, heading, tip};
 use super::window::{Layout, dinosaur};
 use crate::app::{App, duration_words};
 use crate::config::Motion;
 use crate::milo::sprite::{HEIGHT, STILL, WIDTH};
 use crate::platform;
-use crate::theme::fade;
 
 /// Processor and memory use, read once a second while the dashboard is open.
 #[derive(Default)]
@@ -60,7 +60,7 @@ impl App {
 
         // The time, and Milo.
         let left = card(0.0, 220.0);
-        kit.pen.fill(left, 5, fade(theme.text, 0.06));
+        kit.glass("left card", left, 5, Sort::Card);
         let clock = platform::now();
         kit.pen.text(
             left.center_top() + vec2(0.0, 10.0),
@@ -87,7 +87,7 @@ impl App {
 
         // This session, and the computer.
         let middle = card(232.0, if roomy { 240.0 } else { inner.width() - 232.0 });
-        kit.pen.fill(middle, 5, fade(theme.text, 0.06));
+        kit.glass("middle card", middle, 5, Sort::Card);
         let at = |y: f32| middle.min + vec2(16.0, y);
         kit.pen.text(at(12.0), Align2::LEFT_TOP, "This session", heading(18.0), theme.text);
         let longest = self.stats.longest.as_ref().map_or_else(|| "none yet".to_owned(), |done| duration_words(done.took));
@@ -107,16 +107,8 @@ impl App {
             kit.pen.text(at(y), Align2::LEFT_TOP, name, kit.font(12.0), theme.muted);
             kit.pen.text(pos2(middle.right() - 16.0, middle.top() + y), Align2::RIGHT_TOP, words, kit.font(12.0), theme.text);
             let line = Rect::from_min_size(at(y + 22.0), vec2(middle.width() - 32.0, 12.0));
-            let blocks = (line.width() / (4.0 * kit.pen.px)) as usize;
-            for block in 0..blocks {
-                let on = (block as f32) < full * blocks as f32;
-                let spot = Rect::from_min_size(
-                    line.min + vec2(block as f32 * 4.0 * kit.pen.px, 0.0),
-                    vec2(3.0 * kit.pen.px, line.height()),
-                );
-                let color = if full > 0.85 { theme.warn } else { theme.accent };
-                kit.pen.fill(spot, 0, if on { color } else { theme.raised });
-            }
+            let full = ui.ctx().animate_value_with_time(ui.scope_id().with(name), full, 0.5);
+            kit.tube(line, name, full, if full > 0.85 { theme.warn } else { theme.accent });
         }
 
         if roomy {
@@ -127,7 +119,7 @@ impl App {
 
     fn latest_commands(&mut self, kit: &Kit, card: Rect) {
         let theme = kit.theme;
-        kit.pen.fill(card, 5, fade(theme.text, 0.06));
+        kit.glass("card card", card, 5, Sort::Card);
         kit.pen.text(card.min + vec2(16.0, 12.0), Align2::LEFT_TOP, "Latest commands", heading(18.0), theme.text);
         if self.recent.is_empty() {
             let words = "Commands you run show up here.\nClick one to type it again.";
@@ -135,10 +127,14 @@ impl App {
             return;
         }
         let mut chosen = None;
+        let row_at =
+            |i: usize| Rect::from_min_size(card.min + vec2(6.0, 42.0 + i as f32 * 29.0), vec2(card.width() - 12.0, 28.0));
+        let under = (0..self.recent.len().min(8)).map(row_at).find(|row| kit.ui.rect_contains_pointer(*row));
+        kit.pen.painter.add(kit.drop("latest drop", under, 4, Sort::Lens));
         for (i, done) in self.recent.iter().take(8).enumerate() {
-            let row = Rect::from_min_size(card.min + vec2(6.0, 42.0 + i as f32 * 29.0), vec2(card.width() - 12.0, 28.0));
+            let row = row_at(i);
             let response = kit.hit(row, ("latest", i));
-            kit.pen.fill(row, 3, fade(theme.text, 0.09 * kit.ease(("latest hover", i), response.hovered())));
+            tip(&response, &done.command);
             let color = match done.code {
                 _ if done.stopped => theme.warn,
                 Some(0) => theme.good,
