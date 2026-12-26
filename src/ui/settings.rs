@@ -41,7 +41,7 @@ fn row(ui: &mut Ui, theme: &Theme, name: &str, height: f32) -> Rect {
 
 fn title(ui: &mut Ui, theme: &Theme, words: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), eframe::egui::Sense::HOVER);
-    Pen::new(ui).text(rect.left_bottom() - vec2(0.0, 6.0), Align2::LEFT_BOTTOM, words, heading(17.0), theme.accent);
+    Pen::new(ui).text(rect.left_bottom() - vec2(0.0, 6.0), Align2::LEFT_BOTTOM, words, heading(17.0), theme.text);
 }
 
 fn toggle(ui: &mut Ui, theme: &Theme, name: &str, value: &mut bool) {
@@ -125,13 +125,14 @@ impl App {
         let theme = self.theme.clone();
         let width = 470.0_f32.min(layout.window.width() - 24.0);
         let rect = Rect::from_min_max(
-            pos2(layout.window.right() - 12.0 - width + (1.0 - come) * (width + 20.0), layout.hole.top() + 8.0),
-            pos2(layout.window.right() - 12.0 + (1.0 - come) * (width + 20.0), layout.window.bottom() - 12.0),
+            pos2(layout.window.right() - 4.0 - width + (1.0 - come) * (width + 20.0), layout.window.top() + 40.0),
+            pos2(layout.window.right() - 4.0 + (1.0 - come) * (width + 20.0), layout.window.bottom()),
         );
+        let whole = Rect::from_min_max(pos2(rect.left(), layout.window.top() - 60.0), rect.max + vec2(80.0, 60.0));
+        self.attach(whole, 24.0);
         {
             let kit = Kit::new(ui, &theme);
-            kit.hit(rect, "settings");
-            self.sheet(ui, layout, rect);
+            kit.hit(rect.with_min_y(layout.window.top() + 44.0), "settings");
             kit.pen.text(rect.min + vec2(20.0, 16.0), Align2::LEFT_TOP, "Settings", heading(24.0), theme.text);
             let close = Rect::from_center_size(rect.right_top() + vec2(-28.0, 30.0), vec2(30.0, 28.0));
             if kit.icon_button(close, "close settings", icons::CLOSE, "Close  Esc").clicked() {
@@ -200,6 +201,8 @@ impl App {
 
         title(ui, theme, "Milo");
         choice(ui, theme, "", &mut self.config.milo, MiloSize::ALL);
+        title(ui, theme, "Commands");
+        toggle(ui, theme, "A card around long and failed ones", &mut self.config.cards);
         title(ui, theme, "Movement");
         choice(ui, theme, "", &mut self.config.motion, Motion::ALL);
     }
@@ -253,7 +256,7 @@ impl App {
         }
         slider(ui, theme, "Size", &mut self.config.font_size, 8.0..=32.0, 1.0, "");
         slider(ui, theme, "Line height", &mut self.config.line_height, 0.9..=1.8, 0.05, "");
-        slider(ui, theme, "Space around the text", &mut self.config.padding, 0.0..=40.0, 1.0, "");
+        slider(ui, theme, "Space around the text", &mut self.config.padding, 0.0..=160.0, 1.0, "");
         title(ui, theme, "Cursor");
         choice(ui, theme, "", &mut self.config.cursor, Cursor::ALL);
         toggle(ui, theme, "Blink", &mut self.config.cursor_blink);
@@ -286,9 +289,15 @@ impl App {
         slider(ui, theme, "Lines to keep", &mut lines, 1000.0..=100_000.0, 1000.0, "");
         self.config.scrollback = lines as usize;
         choice(ui, theme, "When a program rings the bell", &mut self.config.bell, Bell::ALL);
-        toggle(ui, theme, "Show Veloci's name in new tabs", &mut self.config.greeting);
+        toggle(ui, theme, "Greet you in new tabs", &mut self.config.greeting);
+        if self.config.greeting {
+            text_line(ui, theme, "your name", &mut self.config.your_name, "What to call you. Empty for your name in Windows");
+        }
         title(ui, theme, "Milo's ears");
         toggle(ui, theme, "Follow what commands do", &mut self.config.shell_integration);
+        if self.config.shell_integration {
+            toggle(ui, theme, "Short prompt, for new tabs", &mut self.config.short_prompt);
+        }
         note(
             ui,
             theme,
@@ -320,7 +329,7 @@ impl App {
             }
             kit.pen.painter.add(kit.slab(("shell lens", index), body, 8.0, Sort::Lens, on));
             let strength = if hidden { 0.4 } else { 1.0 };
-            kit.pen.tile(body.left_center() + vec2(24.0, 0.0), profile.icon(), strength);
+            kit.pen.sign(body.left_center() + vec2(24.0, 0.0), profile.sign(), fade(theme.accent, strength));
             kit.pen.text_within(
                 body.left_center() + vec2(48.0, 0.0),
                 body.width() - 130.0,

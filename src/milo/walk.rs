@@ -42,6 +42,8 @@ const GRAVITY: f32 = 980.0;
 /// Speeds to jump off with. A leap goes about 33 points high.
 pub const LEAP: f32 = 255.0;
 pub const HOP: f32 = 120.0;
+/// High enough to get onto the dock.
+pub const VAULT: f32 = 345.0;
 
 pub struct Walk {
     /// From 0 (left) to 1 (right). Empty until he first shows up.
@@ -55,6 +57,8 @@ pub struct Walk {
     /// Height above the ground, and how fast he rises.
     high: f32,
     rising: f32,
+    /// How high the ground is where he is.
+    floor: Option<f32>,
     /// Leaps still to come.
     more: u8,
     next_whim: Instant,
@@ -71,6 +75,7 @@ impl Walk {
             gone: 0.0,
             high: 0.0,
             rising: 0.0,
+            floor: None,
             more: 0,
             next_whim: now + Duration::from_secs(4),
         }
@@ -140,8 +145,19 @@ impl Walk {
         self.next_whim = self.next_whim.max(now + Duration::from_millis(1200));
     }
 
-    /// Moves on. Returns his height above the ground.
-    pub fn step(&mut self, width: f32, seconds: f32, still: bool) -> f32 {
+    /// How far ahead he has to look for a step, to jump up in time. Negative to
+    /// the left, and nothing while he stands or flies.
+    pub fn ahead(&self) -> Option<f32> {
+        let way = self.goal - self.at?;
+        (self.moving && !self.airborne()).then(|| self.gait.speed() * 0.17 * way.signum())
+    }
+
+    /// Moves on. `floor` is how high the ground is where he is. Returns his
+    /// height above it.
+    pub fn step(&mut self, width: f32, seconds: f32, still: bool, floor: f32) -> f32 {
+        // Where the ground drops away he falls, and where it rises it lifts him.
+        let rise = floor - self.floor.replace(floor).unwrap_or(floor);
+        self.high = (self.high - rise).max(0.0);
         let at = self.at.get_or_insert(self.goal);
         let left = (self.goal - *at) * width;
         if still {
@@ -179,10 +195,10 @@ mod tests {
     fn he_gets_to_his_goal() {
         let mut walk = Walk::new(Instant::now());
         walk.head_for(0.9, Gait::Run);
-        walk.step(800.0, 0.016, false);
+        walk.step(800.0, 0.016, false, 0.0);
         walk.head_for(0.1, Gait::Trot);
         for _ in 0..600 {
-            walk.step(800.0, 0.016, false);
+            walk.step(800.0, 0.016, false, 0.0);
         }
         assert!(!walk.moving && walk.leftwards);
         assert!((walk.at.unwrap() - 0.1).abs() < 0.01);
@@ -194,7 +210,7 @@ mod tests {
         walk.leap(3);
         let (mut highest, mut landings, mut up) = (0.0_f32, 0, false);
         for _ in 0..200 {
-            let high = walk.step(800.0, 0.016, false);
+            let high = walk.step(800.0, 0.016, false, 0.0);
             highest = highest.max(high);
             landings += (up && high == 0.0) as i32;
             up = high > 0.0;
@@ -202,6 +218,30 @@ mod tests {
         assert!((25.0..40.0).contains(&highest), "{highest}");
         assert_eq!(landings, 3);
         assert!(!walk.airborne());
+    }
+
+    #[test]
+    fn he_gets_onto_the_dock_and_off_again() {
+        let mut walk = Walk::new(Instant::now());
+        walk.at = Some(0.0);
+        for gait in [Gait::Stroll, Gait::Trot, Gait::Run] {
+            for goal in [1.0, 0.0] {
+                walk.head_for(goal, gait);
+                let ground = |x: f32| if (300.0..500.0).contains(&x) { 52.0 } else { 9.0 };
+                let mut before = 9.0;
+                for _ in 0..1200 {
+                    let x = walk.at.unwrap() * 800.0;
+                    if walk.ahead().is_some_and(|far| ground(x + far + 16.0 * far.signum()) > ground(x) + 6.0) {
+                        walk.jump(VAULT);
+                    }
+                    let height = ground(x) + walk.step(800.0, 0.016, false, ground(x));
+                    // Never pushed up by the step itself.
+                    assert!(height - before < 7.0, "{gait:?} {x}: {before} to {height}");
+                    before = height;
+                }
+                assert!(!walk.moving && !walk.airborne());
+            }
+        }
     }
 
     #[test]

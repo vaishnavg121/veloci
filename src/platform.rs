@@ -137,6 +137,19 @@ mod system {
         super::clock([t.wYear, t.wMonth, t.wDayOfWeek, t.wDay, t.wHour, t.wMinute, t.wSecond].map(u32::from))
     }
 
+    /// Your first name as on the sign-in screen, if you are who signed in there.
+    pub fn your_name() -> Option<String> {
+        let machine = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
+        let key = machine.open_subkey(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\LogonUI").ok()?;
+        let account: String = key.get_value("LastLoggedOnSAMUser").ok()?;
+        let user = std::env::var("USERNAME").ok()?;
+        if !account.rsplit('\\').next()?.eq_ignore_ascii_case(&user) {
+            return None;
+        }
+        let name: String = key.get_value("LastLoggedOnDisplayName").ok()?;
+        name.split_whitespace().next().map(str::to_owned)
+    }
+
     const MENUS: [&str; 2] = [r"Software\Classes\Directory\Background\shell\Veloci", r"Software\Classes\Directory\shell\Veloci"];
 
     fn root() -> winreg::RegKey {
@@ -212,6 +225,9 @@ mod system {
         }
         let rest = (seconds % 86_400) as u32;
         super::clock([year, month + 1, ((days + 4) % 7) as u32, left + 1, rest / 3600, rest / 60 % 60, rest % 60])
+    }
+    pub fn your_name() -> Option<String> {
+        std::env::var("USER").ok().filter(|name| !name.is_empty() && name != "root")
     }
     pub fn in_explorer_menu() -> bool {
         false

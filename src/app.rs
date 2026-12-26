@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::actions::{Action, Keymap};
 use crate::config::{self, Backdrop, Bell, Config, MiloSize, Motion, Store};
 use crate::greeting;
-use crate::milo::mood::{Actor, Lasting, Short, part_for};
+use crate::milo::mood::{Actor, Lasting, Short, is_job, part_for};
 use crate::milo::walk::{HOP, LEAP, Walk};
 use crate::panes::{Node, PaneId, Split, Tab, neighbour};
 use crate::profiles::{self, Kind, Profile};
@@ -25,7 +25,7 @@ use crate::ui::dialogs::{Closing, FindBar};
 use crate::ui::glass::Glass;
 use crate::ui::launcher::Launcher;
 use crate::ui::settings::Section;
-use crate::ui::window::Layout;
+use crate::ui::window::{Layout, Notice};
 use crate::view::{self, Ask, Look, View};
 use crate::{Request, fonts, input, platform};
 
@@ -124,8 +124,6 @@ pub struct App {
     pub closing: bool,
     pub find: Option<FindBar>,
     pub focus_mode: bool,
-    /// Where the list of shells opens, from the left.
-    pub picker_at: f32,
     pub broadcast: bool,
     pub fullscreen: bool,
 
@@ -153,8 +151,13 @@ pub struct App {
     pub opened: Instant,
     /// How much of the background is there, from 0 to 1, while it comes or goes.
     pub scene: f32,
-    /// How far the stage is free of the pills at its right end.
-    pub free_until: f32,
+    /// The panels that the frame has right now, and those of the last picture.
+    pub parts: Vec<(Rect, f32)>,
+    pub floors: Vec<(Rect, f32)>,
+    /// How far the news at the top is out, from 0 to 1, what it says, and until when.
+    pub island: f32,
+    pub notice: Option<(Notice, Instant)>,
+    pub last_news: Option<Notice>,
     /// A folder, when its git branch was read, and that branch.
     pub branch: (String, Instant, Option<String>),
     pub clipboard: Option<arboard::Clipboard>,
@@ -197,7 +200,6 @@ impl App {
             closing: false,
             find: None,
             focus_mode: false,
-            picker_at: 0.0,
             broadcast: false,
             fullscreen: false,
             milo: Actor::new(now),
@@ -216,7 +218,11 @@ impl App {
             sweep: Some(now),
             opened: now,
             scene: 1.0,
-            free_until: f32::MAX,
+            parts: Vec::new(),
+            floors: Vec::new(),
+            island: 0.0,
+            notice: None,
+            last_news: None,
             branch: (String::new(), now, None),
             clipboard: arboard::Clipboard::new().ok(),
             gauges: Default::default(),
@@ -578,6 +584,7 @@ impl App {
         let stopped = done.stopped || done.code.is_some_and(|code| CTRL_C.contains(&code));
         let worked = matches!(done.code, None | Some(0));
         let took = duration_words(done.took);
+        let long = done.took > Duration::from_secs(2) && is_job(&done.command);
         self.stats.ran += 1;
         if stopped {
             if here {
@@ -586,30 +593,28 @@ impl App {
             }
         } else if worked {
             self.stats.worked += 1;
-            if done.took > Duration::from_secs(2) {
+            if long {
                 self.sweep = Some(self.now);
                 self.next_meteor = self.now;
                 self.walk.leap(3);
                 self.milo.react(Short::Done, self.now);
-                if here {
-                    self.say(&format!("Done in {took}."), 5.0);
-                }
             }
         } else {
             self.stats.failed += 1;
             self.milo.react(Short::Failed, self.now);
-            if here {
-                let code =
-                    done.code.filter(|code| *code != 1).map_or_else(String::new, |code| format!(" It ended with code {code}."));
-                self.say(&format!("That didn't work.{code}"), 7.0);
-            }
         }
         if let (false, Some(tab)) = (here, tab) {
             self.tabs[tab].unseen = Some(worked);
-            if done.took > Duration::from_secs(2) {
-                let how = if worked { "is done" } else { "ran into a problem" };
-                self.say(&format!("Tab {} {how}: {}", tab + 1, done.command), 8.0);
-            }
+        }
+        // Quick ones speak for themselves, or have a card.
+        if long && !stopped {
+            let words = match tab {
+                Some(tab) if !here => format!("Tab {}: {}", tab + 1, done.command),
+                _ if done.command.is_empty() => "Done".to_owned(),
+                _ => done.command.clone(),
+            };
+            let notice = Notice { words, time: took, part: None, ended: Some(worked) };
+            self.notice = Some((notice, self.now + Duration::from_secs(if worked { 4 } else { 6 })));
         }
         if done.took > Duration::from_secs(10) && !ctx.input(|input| input.focused) {
             ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(UserAttentionType::Informational));
@@ -744,7 +749,8 @@ impl App {
         let (is_cmd, silent) = (pane.profile.kind == Kind::Cmd, matches!(pane.profile.kind, Kind::Other | Kind::Ssh));
         let Some(session) = pane.session_mut() else { return };
         if is_cmd && session.hooked && session.running.is_none() {
-            session.running = Some(crate::session::Running { command: String::new(), since: now, stopped: false });
+            session.running =
+                Some(crate::session::Running { command: String::new(), since: now, stopped: false, number: session.number });
         }
         if is_cmd || silent {
             self.milo.react(Short::Send, now);
@@ -1079,13 +1085,24 @@ impl App {
             if !single {
                 self.pane_edge(ui, id, rect.shrink(missing * 24.0), id == focus);
             }
-            let text = rect.shrink(self.config.padding).max_size(rect);
+            let side = if single { self.config.padding } else { self.config.padding.min(16.0) };
+            let text = rect.shrink2(vec2(side, if single { (side * 0.3).min(12.0) } else { 10.0 })).max_size(rect);
+            // On whole screen pixels, so that signs that touch leave no gaps.
+            let text = crate::ui::kit::Pen::new(ui).snap(text);
             let pane = self.panes.get_mut(&id).expect("every leaf has a pane");
             let session = pane.session.get_or_insert_with(|| {
                 let size = view::fit(ui, text, &self.config);
                 let name = self.config.greeting && single;
-                let greeting =
-                    if name { greeting::lines(&pane.profile, &self.theme, size.num_cols as usize) } else { Vec::new() };
+                let greeting = if name {
+                    greeting::lines(
+                        &pane.profile,
+                        &Theme::named(&self.config.scheme),
+                        size.num_cols as usize,
+                        &self.config.your_name,
+                    )
+                } else {
+                    Vec::new()
+                };
                 Session::start(ui.ctx().clone(), size, &pane.profile, pane.folder.clone(), &self.config, greeting)
                     .map_err(|error| format!("{} didn't start: {error}", pane.profile.name))
             });
@@ -1192,9 +1209,19 @@ impl eframe::App for App {
         self.prepare_glass(ui, &layout);
         self.paint_backdrop(ui, &layout);
         self.show_panes(ui, &layout);
+        if self.overlay.is_some() {
+            let dark = if self.theme.light { 0.12 } else { 0.32 };
+            ui.painter().rect_filled(window, 0, crate::theme::fade(egui::Color32::BLACK, dark * self.shown));
+        }
+        // The frame comes under everything that follows, but takes its shape
+        // from it. So keep its place, and fill that in afterwards.
+        let place = ui.painter().add(egui::Shape::Noop);
+        self.parts.clear();
         self.paint_window(ui, &layout);
         self.show_find(ui, &layout);
         self.show_overlay(ui, &layout);
+        let frame = self.frame_shape(ui, &layout);
+        ui.painter().set(place, frame);
         self.show_tip(ui, &layout);
         crate::ui::window::resize_edges(ui, window);
 

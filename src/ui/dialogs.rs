@@ -2,7 +2,7 @@
 //! menu, renaming, and questions before something can't be undone. Also how
 //! overlays come and go, and which keys they use.
 
-use eframe::egui::{Align2, Color32, Event, Key, Modifiers, Pos2, Rect, Ui, pos2, vec2};
+use eframe::egui::{Align2, Event, Key, Modifiers, Pos2, Rect, Ui, UiBuilder, pos2, vec2};
 
 use super::glass::Sort;
 use super::icons;
@@ -13,7 +13,6 @@ use crate::actions::Action;
 use crate::app::{App, Overlay};
 use crate::panes::{PaneId, Split};
 use crate::platform;
-use crate::theme::fade;
 use crate::view::{Search, search_for};
 
 /// What is about to be closed.
@@ -129,10 +128,7 @@ impl App {
             ui.ctx().request_repaint();
         }
 
-        // Darkens what is behind, and closes on a click beside the panel.
-        let kit_theme = self.theme.clone();
-        let kit = Kit::new(ui, &kit_theme);
-        kit.pen.fill(layout.window, 0.0, fade(Color32::BLACK, 0.14 * self.shown));
+        // A click beside the panel closes it.
         let beside =
             ui.interact(layout.window, ui.scope_id().with("beside"), eframe::egui::Sense::CLICK | eframe::egui::Sense::DRAG);
         if beside.clicked() || beside.secondary_clicked() {
@@ -228,14 +224,10 @@ impl App {
         }
     }
 
-    /// A panel in the middle with a title. Returns where it is.
-    fn dialog(&self, ui: &Ui, layout: &Layout, come: f32, width: f32, height: f32, title: &str) -> Rect {
-        let center = layout.window.center() - vec2(0.0, 40.0 * come);
-        let rect = Rect::from_center_size(center, vec2(width.min(layout.window.width() - 24.0), height));
+    /// A panel at the top with a title. Returns where it is.
+    fn dialog(&mut self, ui: &Ui, layout: &Layout, come: f32, width: f32, height: f32, title: &str) -> Rect {
+        let rect = self.drop_down(ui, layout, vec2(width, height), come, "dialog");
         let kit = Kit::new(ui, &self.theme);
-        // Clicks on the panel aren't clicks beside it.
-        kit.hit(rect, "dialog");
-        self.sheet(ui, layout, rect);
         kit.pen.text(rect.min + vec2(18.0, 14.0), Align2::LEFT_TOP, title, heading(20.0), self.theme.text);
         rect
     }
@@ -246,11 +238,7 @@ impl App {
         let shells = self.visible_profiles();
         const ROW: f32 = 42.0;
         let height = shells.len() as f32 * ROW + 56.0;
-        let top = (layout.hole.top() + 6.0).min(layout.window.bottom() - height - 12.0).max(layout.window.top() + 8.0);
-        let left = self.picker_at.min(layout.window.right() - 412.0).max(layout.window.left() + 8.0);
-        let rect = Rect::from_min_size(pos2(left, top - (1.0 - come) * 40.0), vec2(400.0, height));
-        kit.hit(rect, "picker");
-        self.sheet(ui, layout, rect);
+        let rect = self.drop_down(ui, layout, vec2(420.0, height), come, "picker");
         kit.pen.text(rect.min + vec2(18.0, 12.0), Align2::LEFT_TOP, "New tab", heading(20.0), theme.text);
 
         let row_at =
@@ -261,7 +249,7 @@ impl App {
             let row = row_at(n);
             let response = kit.hit(row, ("shell", index));
             let near = ui.rect_contains_pointer(row);
-            kit.pen.tile(row.left_center() + vec2(24.0, 0.0), profile.icon(), 1.0);
+            kit.pen.sign(row.left_center() + vec2(24.0, 0.0), profile.sign(), if near { theme.accent } else { theme.muted });
             kit.pen.text_within(
                 row.left_center() + vec2(48.0, 0.0),
                 row.width() - 170.0,
@@ -302,7 +290,7 @@ impl App {
         }
     }
 
-    fn show_tab_menu(&mut self, ui: &Ui, layout: &Layout, tab: usize, at: Pos2, come: f32) {
+    fn show_tab_menu(&mut self, ui: &mut Ui, layout: &Layout, tab: usize, at: Pos2, come: f32) {
         const ITEMS: [(Action, icons::Icon, &str); 8] = [
             (Action::RenameTab, icons::PENCIL, "Rename"),
             (Action::ColorTab, icons::PALETTE, "Change colour"),
@@ -316,10 +304,14 @@ impl App {
         let theme = self.theme.clone();
         let kit = Kit::new(ui, &theme);
         let height = ITEMS.len() as f32 * 32.0 + 16.0;
-        let top = (at.y + 8.0).min(layout.window.bottom() - height - 12.0) - (1.0 - come) * 24.0;
-        let rect = Rect::from_min_size(pos2(at.x.min(layout.window.right() - 222.0), top), vec2(210.0, height));
+        // It grows out of the tabs, further down than up.
+        let rect = Rect::from_min_size(pos2(at.x - 8.0, at.y + 6.0 - (1.0 - come) * 24.0), vec2(214.0, height));
         kit.hit(rect, "tab menu");
-        self.sheet(ui, layout, rect);
+        let grown = at.y + 8.0 + height * come;
+        self.attach(Rect::from_min_max(pos2(rect.left(), layout.window.top() - 60.0), pos2(rect.right(), grown)), 20.0);
+        let mut part = ui.new_child(UiBuilder::new().id_salt("menu").max_rect(layout.window));
+        part.multiply_opacity((come * 1.6 - 0.6).clamp(0.0, 1.0));
+        let (ui, kit) = (&part, Kit::new(&part, &theme));
         let row_at = |i: usize| Rect::from_min_size(rect.min + vec2(8.0, 8.0 + i as f32 * 32.0), vec2(rect.width() - 16.0, 32.0));
         let under = (0..ITEMS.len()).map(row_at).find(|row| ui.rect_contains_pointer(*row));
         ui.painter().add(kit.drop("menu drop", under, 8.0, Sort::Lens));

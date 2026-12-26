@@ -27,8 +27,9 @@ use eframe::egui;
 
 use crate::config::{Config, Cursor};
 use crate::greeting::Line;
+use crate::milo::mood::is_job;
 use crate::profiles::{Kind, Profile};
-use crate::signals::{Scanner, Signal, Tap, hook};
+use crate::signals::{Signal, Tap, hook};
 use crate::theme;
 
 /// A command that is running.
@@ -38,6 +39,8 @@ pub struct Running {
     pub command: String,
     pub since: Instant,
     pub stopped: bool,
+    /// Its number. The lines it prints have the same one.
+    pub number: u32,
 }
 
 /// A command that has ended.
@@ -48,6 +51,17 @@ pub struct Finished {
     pub took: Duration,
     pub stopped: bool,
 }
+
+/// How a command ended that is worth a card.
+#[derive(Clone)]
+pub struct Outcome {
+    pub code: Option<i32>,
+    pub took: Duration,
+    pub at: Instant,
+}
+
+/// Commands that take this long get a card.
+pub const LONG: Duration = Duration::from_secs(2);
 
 /// Something the app should know about.
 pub enum News {
@@ -68,6 +82,9 @@ pub struct Session {
     pub running: Option<Running>,
     pub last: Option<Finished>,
     pub progress: Option<u8>,
+    /// The number of the newest prompt, and how some commands ended.
+    pub number: u32,
+    pub outcomes: HashMap<u32, Outcome>,
     pub started: Instant,
     /// The shell prints marks, so we know when commands start and end.
     pub hooked: bool,
@@ -129,7 +146,7 @@ impl Session {
         }
         let hooked = config.shell_integration;
         if hooked {
-            hook(profile, &mut args, &mut env, &greeting);
+            hook(profile, &mut args, &mut env, &greeting, config);
         }
         let start =
             folder.map(PathBuf::from).or_else(|| profile.folder.clone()).filter(|path| path.is_dir()).or_else(std::env::home_dir);
@@ -141,7 +158,7 @@ impl Session {
             #[cfg(windows)]
             escape_args: true,
         };
-        let pty = Tap { inner: tty::new(&options, size, 0)?, scanner: Scanner::default(), found };
+        let pty = Tap::new(tty::new(&options, size, 0)?, found);
 
         let term = Arc::new(FairMutex::new(Term::new(term_config(config), &GridSize::from(size), listener.clone())));
         let event_loop = EventLoop::new(term.clone(), listener, pty, true, false)?;
@@ -156,6 +173,8 @@ impl Session {
             running: None,
             last: None,
             progress: None,
+            number: 0,
+            outcomes: HashMap::new(),
             started: Instant::now(),
             hooked,
             greeting,
@@ -176,8 +195,12 @@ impl Session {
             match signal {
                 Signal::Command(command) => self.typed_command = command,
                 Signal::Running => {
-                    let running =
-                        Running { command: std::mem::take(&mut self.typed_command), since: Instant::now(), stopped: false };
+                    let running = Running {
+                        command: std::mem::take(&mut self.typed_command),
+                        since: Instant::now(),
+                        stopped: false,
+                        number: self.number,
+                    };
                     self.running = Some(running.clone());
                     news.push(News::Started(running));
                 }
@@ -186,13 +209,22 @@ impl Session {
                     // The first prompt also says "done", before anything ran.
                     if let Some(run) = self.running.take() {
                         let done = Finished { command: run.command, code, took: run.since.elapsed(), stopped: run.stopped };
+                        let failed = !matches!(code, None | Some(0)) && !run.stopped;
+                        if failed || done.took >= LONG && is_job(&done.command) {
+                            self.outcomes.insert(run.number, Outcome { code, took: done.took, at: Instant::now() });
+                            // The oldest ones are far out of sight.
+                            let old = self.number.saturating_sub(2000);
+                            self.outcomes.retain(|number, _| *number >= old);
+                        }
                         self.last = Some(done.clone());
                         news.push(News::Finished(done));
                     }
                 }
                 Signal::Folder(folder) => self.folder = Some(folder),
                 Signal::Progress(progress) => self.progress = progress,
+                Signal::LinkEnd => {}
                 Signal::Prompt => {
+                    self.number += 1;
                     self.ready.get_or_insert_with(Instant::now);
                 }
             }

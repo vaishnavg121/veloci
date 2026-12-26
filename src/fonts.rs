@@ -1,4 +1,4 @@
-//! Fonts. Those of the interface and two for the terminal are part of the app.
+//! Fonts. Those of the interface and three for the terminal are part of the app.
 //! Others come from Windows.
 
 use std::path::PathBuf;
@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use eframe::egui::{FontData, FontDefinitions, FontFamily};
 
-use crate::config::{FONT, PIXEL_FONT};
+use crate::config::{FONT, PIXEL_FONT, SECOND_FONT};
 
 /// Fonts to offer for the terminal, and the files they may be in.
 const KNOWN: &[(&str, &[&str])] = &[
@@ -38,7 +38,7 @@ fn file(font: &str) -> Option<PathBuf> {
 
 /// The terminal fonts that this computer has.
 pub fn available() -> Vec<&'static str> {
-    [FONT]
+    [FONT, SECOND_FONT]
         .into_iter()
         .chain(KNOWN.iter().map(|(name, _)| *name).filter(|name| file(name).is_some()))
         .chain([PIXEL_FONT])
@@ -51,8 +51,10 @@ pub fn load(terminal: &str) -> FontDefinitions {
         fonts.font_data.insert(name.into(), Arc::new(data));
     };
     for (name, bytes) in [
-        ("rubik", include_bytes!("../assets/Rubik-Regular.ttf").as_slice()),
-        ("rubik medium", include_bytes!("../assets/Rubik-Medium.ttf")),
+        ("geist", include_bytes!("../assets/Geist-Regular.ttf").as_slice()),
+        ("geist medium", include_bytes!("../assets/Geist-Medium.ttf")),
+        ("geist light", include_bytes!("../assets/Geist-Light.ttf")),
+        ("geist mono", include_bytes!("../assets/GeistMono-Regular.ttf")),
         ("icons", include_bytes!("../assets/Icons.ttf")),
         ("jetbrains", include_bytes!("../assets/JetBrainsMono-Regular.ttf")),
         ("departure", include_bytes!("../assets/DepartureMono.ttf")),
@@ -66,7 +68,8 @@ pub fn load(terminal: &str) -> FontDefinitions {
             "terminal"
         }
         None if terminal == PIXEL_FONT => "departure",
-        None => "jetbrains",
+        None if terminal == SECOND_FONT => "jetbrains",
+        None => "geist mono",
     };
     // Fills in signs that the others don't have.
     let extra = ["Cascadia Mono", "Consolas"].iter().find_map(|name| std::fs::read(file(name)?).ok());
@@ -82,9 +85,10 @@ pub fn load(terminal: &str) -> FontDefinitions {
         fonts.families.insert(family, list);
     };
     family(FontFamily::Monospace, own);
-    family(FontFamily::Proportional, "rubik");
-    family(FontFamily::Name("heading".into()), "rubik medium");
+    family(FontFamily::Proportional, "geist");
+    family(FontFamily::Name("heading".into()), "geist medium");
+    family(FontFamily::Name("light".into()), "geist light");
     family(FontFamily::Name("icons".into()), "icons");
-    family(FontFamily::Name("signs".into()), "jetbrains");
+    family(FontFamily::Name("signs".into()), "geist mono");
     fonts
 }

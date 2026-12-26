@@ -1,5 +1,7 @@
 //! Draws one pane's grid of characters, and handles the mouse over it.
 
+use std::collections::HashMap;
+
 use alacritty_terminal::event::WindowSize;
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Direction, Line, Point, Side};
@@ -12,13 +14,16 @@ use eframe::egui::epaint::text::VariationCoords;
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
     Align2, Color32, CursorIcon, Event, FontId, Key, Modifiers, MouseWheelUnit, Painter, PointerButton, Pos2, Rect, Response,
-    Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 
+use crate::app::duration_words;
 use crate::config::{Config, Motion, PIXEL_FONT};
-use crate::session::{Listener, Session};
+use crate::milo::mood::is_job;
+use crate::session::{LONG, Listener, Session};
+use crate::signals::command_of;
 use crate::theme::{Theme, fade, from_rgb, mix};
-use crate::ui::kit::{crisp, label};
+use crate::ui::kit::{crisp, label, light};
 use crate::{boxdraw, greeting, input};
 
 /// How the text looks, for every pane.
@@ -80,6 +85,15 @@ struct Run {
     flags: Flags,
 }
 
+/// "0:42", "12:05", "1:02:03": for something that is still going on.
+pub fn clock_words(time: std::time::Duration) -> String {
+    let seconds = time.as_secs();
+    match seconds {
+        0..3600 => format!("{}:{:02}", seconds / 60, seconds % 60),
+        _ => format!("{}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60),
+    }
+}
+
 /// How many columns and lines fit in `area`.
 pub fn fit(ui: &Ui, area: Rect, config: &Config) -> WindowSize {
     let cell = measure(ui, config).size;
@@ -135,7 +149,7 @@ impl View {
             asks.push(Ask::Focus);
         }
         self.mouse(ui, &response, area, cell, session, look, &mut asks);
-        self.paint(ui, area, cell, session, look, focused, search);
+        self.paint(ui, area, hit, cell, session, look, focused, search);
         asks
     }
 
@@ -248,7 +262,7 @@ impl View {
         let (column, row) = cell_at(pointer, area, cell, term.columns(), term.screen_lines());
         let point = Point::new(Line(row as i32 - offset), Column(column));
         // A program can attach an address to any text. Otherwise, look for one.
-        let (address, span) = match term.grid()[point].hyperlink() {
+        let (address, span) = match term.grid()[point].hyperlink().filter(|link| command_of(link.uri()).is_none()) {
             Some(link) => (link.uri().to_owned(), point..=point),
             None => {
                 if self.links.is_none() {
@@ -386,7 +400,17 @@ impl View {
     // ---- Drawing ----
 
     #[allow(clippy::too_many_arguments)]
-    fn paint(&self, ui: &Ui, area: Rect, cell: Cell, session: &Session, look: &Look, focused: bool, search: Option<&mut Search>) {
+    fn paint(
+        &self,
+        ui: &Ui,
+        area: Rect,
+        whole: Rect,
+        cell: Cell,
+        session: &Session,
+        look: &Look,
+        focused: bool,
+        search: Option<&mut Search>,
+    ) {
         let theme = look.theme;
         let painter = ui.painter().with_clip_rect(area.expand(2.0));
         let term = session.term.lock();
@@ -417,8 +441,8 @@ impl View {
             // The name in the very place where the shell will print it, with a
             // light that goes over it.
             let wave = (time as f32 * 0.8).fract() * 90.0 - 20.0;
-            for (row, line) in session.greeting.iter().enumerate() {
-                for (column, (c, color)) in line.iter().enumerate().take_while(|(column, _)| *column < greeting::WIDE) {
+            for (row, line) in session.greeting.iter().take(greeting::TALL).enumerate() {
+                for (column, (c, color)) in line.iter().enumerate() {
                     let away = (column as f32 + (5 - row) as f32 - wave).abs() / 13.0;
                     let glow = if still { 1.0 } else { 0.42 + 0.58 * (1.0 - away).max(0.0) };
                     // Mixed, not see-through: where strokes meet, two layers would show.
@@ -427,21 +451,38 @@ impl View {
                 }
             }
             let wide = greeting::WIDE as f32 * cell.size.x;
-            let name_height = session.greeting.len() as f32 * cell.size.y;
+            let name_height = greeting::TALL as f32 * cell.size.y;
             // A line that fills up as if it knew how long it takes. It never
             // quite gets there, because nobody knows.
-            let line = Rect::from_min_size(area.min + vec2(0.0, name_height + 10.0), vec2(wide, 2.0));
+            let line = Rect::from_min_size(area.min + vec2(0.0, name_height + 22.0), vec2(wide, 2.0));
             let part = 1.0 - (-session.started.elapsed().as_secs_f32() / 1.6).exp();
             painter.rect_filled(line, 1.0, fade(theme.text, 0.1 * on));
             painter.rect_filled(line.with_max_x(line.left() + line.width() * part), 1.0, fade(theme.accent, on));
             let words = format!("Starting {}", look.shell);
-            painter.text(line.left_bottom() + vec2(0.0, 9.0), Align2::LEFT_TOP, words, label(12.5), fade(theme.muted, on));
+            painter.text(line.left_bottom() + vec2(0.0, 12.0), Align2::LEFT_TOP, words, label(14.0), fade(theme.muted, on));
         }
         if loading {
             ui.ctx().request_repaint();
         }
 
         let cursor_color = content.colors[256 + 2].map_or(theme.accent, from_rgb);
+
+        // The welcome is drawn in the interface's own font.
+        let greeted = greeted_rows(&term, session, cursor.point, selection.is_some());
+        for (row, (words, big)) in &greeted {
+            let left = cell_rect(area, cell, 0, *row, 1).left_center();
+            let (font, ink) =
+                if *big { (light(cell.font_size * 1.75), theme.text) } else { (label(cell.font_size), theme.muted) };
+            // The large line stands a little higher, away from the small one.
+            let up = if *big { cell.size.y * 0.16 } else { 0.0 };
+            painter.text(left - vec2(0.0, up), Align2::LEFT_CENTER, words, font, ink);
+        }
+        // Cards come under the text, but where they go only shows while reading it.
+        let under = ui.painter().with_clip_rect(whole);
+        let cards = under.add(Shape::Noop);
+        let mut owners: Vec<Option<u32>> = vec![None; term.screen_lines()];
+        let mut ends = vec![0; term.screen_lines()];
+        let wants_cards = look.config.cards && !term.mode().contains(TermMode::ALT_SCREEN);
 
         let mut runs: Vec<Run> = Vec::new();
         let mut open: Option<Run> = None;
@@ -454,6 +495,16 @@ impl View {
             let column = item.point.column.0;
             let width = if flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
             let rect = cell_rect(area, cell, column, row, width);
+
+            if wants_cards && owners[row].is_none() {
+                owners[row] = item.cell.hyperlink().and_then(|link| command_of(link.uri()));
+            }
+            if item.cell.c != ' ' {
+                ends[row] = column + width;
+            }
+            if greeted.contains_key(&row) {
+                continue;
+            }
 
             let mut color = theme.resolve(item.cell.fg, content.colors);
             let mut background = theme.resolve(item.cell.bg, content.colors);
@@ -521,8 +572,22 @@ impl View {
         }
         runs.extend(open.take());
 
+        // The line with the cursor belongs to what is running, even while empty.
+        if let (Some(run), Some(owner)) = (&session.running, owners.get_mut((cursor.point.line.0 + offset) as usize)) {
+            owner.get_or_insert(run.number);
+        }
+        // Does the topmost command start further up?
+        let above = Line(-offset - 1);
+        let from_above = (above >= term.topmost_line())
+            .then(|| (0..term.columns()).find_map(|column| term.grid()[Point::new(above, Column(column))].hyperlink()))
+            .flatten()
+            .and_then(|link| command_of(link.uri()));
         // The grid has been read. Let the background thread carry on.
         drop(term);
+        if wants_cards {
+            let place = Place { area, whole, cell, owners: &owners, ends: &ends, from_above };
+            under.set(cards, paint_cards(ui, &place, session, look));
+        }
 
         for run in runs {
             paint_run(&painter, area, cell, run);
@@ -549,6 +614,126 @@ impl View {
             }
         }
     }
+}
+
+/// The rows that hold the welcome, with its words and whether it is the large
+/// line. Not while you select text, so that you see what you get.
+fn greeted_rows(term: &Term<Listener>, session: &Session, cursor: Point, selecting: bool) -> HashMap<usize, (String, bool)> {
+    let mut rows = HashMap::new();
+    if selecting || session.greeting.is_empty() || term.mode().contains(TermMode::ALT_SCREEN) {
+        return rows;
+    }
+    let offset = term.grid().display_offset() as i32;
+    let wanted: Vec<(String, bool)> = session.greeting[greeting::WELCOME..]
+        .iter()
+        .enumerate()
+        .map(|(i, line)| (line.iter().map(|(c, _)| c).collect(), i == 0))
+        .collect();
+    for row in 0..term.screen_lines() {
+        let line = Line(row as i32 - offset);
+        let cells = &term.grid()[line];
+        for (words, big) in &wanted {
+            let long = words.chars().count();
+            let same = line != cursor.line
+                && long < term.columns()
+                && words.chars().enumerate().all(|(column, c)| cells[Column(column)].c == c)
+                && cells[Column(long)].c == ' ';
+            if same {
+                rows.insert(row, (words.clone(), *big));
+            }
+        }
+    }
+    rows
+}
+
+/// What it takes to put cards around commands.
+struct Place<'a> {
+    area: Rect,
+    whole: Rect,
+    cell: Cell,
+    /// The command each row belongs to, and where its text ends.
+    owners: &'a [Option<u32>],
+    ends: &'a [usize],
+    /// The command that the line above the topmost row belongs to.
+    from_above: Option<u32>,
+}
+
+/// A card for each command that needs one: it still runs after a while, took
+/// long, or failed. All others stay plain text.
+fn paint_cards(ui: &Ui, place: &Place, session: &Session, look: &Look) -> Shape {
+    let theme = look.theme;
+    let mut shapes = Vec::new();
+    let mut numbers: Vec<u32> = place.owners.iter().flatten().copied().collect();
+    numbers.dedup();
+    let painter = ui.painter().with_clip_rect(place.whole);
+    for number in numbers {
+        let running = session.running.as_ref().filter(|run| run.number == number);
+        let (words, color, age) = if let Some(run) = running {
+            let since = run.since.elapsed();
+            if since < LONG || !is_job(&run.command) {
+                continue;
+            }
+            (clock_words(since), theme.accent, since - LONG)
+        } else if let Some(end) = session.outcomes.get(&number) {
+            let took = duration_words(end.took);
+            match end.code {
+                None | Some(0) => (took, theme.muted, end.at.elapsed()),
+                Some(1) => ("failed".to_owned(), theme.bad, end.at.elapsed()),
+                Some(code) => (format!("failed, exit {code}"), theme.bad, end.at.elapsed()),
+            }
+        } else {
+            continue;
+        };
+        let bad = color == theme.bad;
+        let on = if look.config.motion == Motion::Off { 1.0 } else { (age.as_secs_f32() / 0.25).min(1.0) };
+        if on < 1.0 {
+            ui.ctx().request_repaint();
+        }
+        let first = place.owners.iter().position(|owner| *owner == Some(number)).unwrap_or(0);
+        let last = place.owners.iter().rposition(|owner| *owner == Some(number)).unwrap_or(first);
+        let cell = place.cell.size;
+        let side = (place.area.left() - place.whole.left() - 8.0).clamp(2.0, 18.0);
+        let mut rect = Rect::from_min_max(
+            pos2(place.area.left() - side, place.area.top() + first as f32 * cell.y - 8.0),
+            pos2(place.area.right() + side, place.area.top() + (last + 1) as f32 * cell.y + 8.0),
+        );
+        // Without an empty line between them, neighbours share the edge.
+        let taken = |row: usize| place.owners.get(row).is_some_and(|owner| owner.is_some());
+        if first > 0 && taken(first - 1) {
+            rect.min.y += 8.0;
+        }
+        if taken(last + 1) {
+            rect.max.y -= 8.0;
+        }
+        if first == 0 && place.from_above == Some(number) {
+            // It goes on above the edge.
+            rect.min.y -= 60.0;
+        }
+        let round = 14.0_f32.min(rect.height() / 2.0);
+        let ink = if bad { theme.bad } else { theme.text };
+        shapes.push(Shape::rect_filled(rect, round, fade(ink, if bad { 0.075 } else { 0.045 } * on)));
+        let edge = Stroke::new(place.cell.pixel, fade(ink, if bad { 0.2 } else { 0.09 } * on));
+        shapes.push(Shape::rect_stroke(rect, round, edge, StrokeKind::Inside));
+        // How it is going, at the right end of its first line.
+        let galley = painter.layout_no_wrap(words, label(13.0), color);
+        let at = pos2(place.area.right() - galley.size().x, place.area.top() + (first as f32 + 0.5) * cell.y);
+        let free = place.area.left() + (place.ends[first] as f32 + 3.0) * cell.x;
+        if at.x - 16.0 > free {
+            let pulse = if running.is_some() { 0.6 + 0.4 * (ui.input(|input| input.time) as f32 * 4.0).sin() } else { 1.0 };
+            shapes.push(Shape::circle_filled(at - vec2(11.0, 0.0), 3.0, fade(color, pulse * on)));
+            shapes.push(Shape::galley_with_override_text_color(at - vec2(0.0, galley.size().y / 2.0), galley, fade(color, on)));
+        }
+        // How far it is, if it says so.
+        if let (true, Some(percent)) = (running.is_some(), session.progress) {
+            let line =
+                Rect::from_min_max(pos2(rect.left() + round, rect.bottom() - 2.0), pos2(rect.right() - round, rect.bottom()));
+            shapes.push(Shape::rect_filled(line, 1.0, fade(theme.text, 0.1)));
+            let done = line.with_max_x(line.left() + line.width() * percent as f32 / 100.0);
+            shapes.push(Shape::rect_filled(done, 1.0, theme.accent));
+        }
+    }
+    let clip = place.whole;
+    Shape::Vec(shapes.into_iter().filter(|shape| shape.visual_bounding_rect().intersects(clip)).collect())
 }
 
 fn paint_run(painter: &Painter, area: Rect, cell: Cell, run: Run) {

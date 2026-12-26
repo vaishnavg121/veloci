@@ -48,12 +48,8 @@ impl Gauges {
 impl App {
     pub fn show_dashboard(&mut self, ui: &Ui, layout: &Layout, come: f32) {
         let theme = self.theme.clone();
+        let rect = self.drop_down(ui, layout, vec2(820.0, 322.0), come, "dashboard");
         let kit = Kit::new(ui, &theme);
-        let size = vec2(820.0_f32.min(layout.window.width() - 24.0), 318.0);
-        let top = layout.hole.top() + 8.0 - (1.0 - come) * (size.y + 60.0);
-        let rect = Rect::from_min_size(pos2(layout.window.center().x - size.x / 2.0, top), size);
-        kit.hit(rect, "dashboard");
-        self.sheet(ui, layout, rect);
         let inner = rect.shrink(14.0);
         let card = |x: f32, width: f32| Rect::from_min_size(pos2(inner.left() + x, inner.top()), vec2(width, inner.height()));
         let roomy = inner.width() > 700.0;
@@ -66,8 +62,8 @@ impl App {
             left.center_top() + vec2(0.0, 10.0),
             Align2::CENTER_TOP,
             format!("{:02}:{:02}", clock.hour, clock.minute),
-            kit.font(51.0),
-            theme.accent,
+            super::kit::light(54.0),
+            theme.text,
         );
         kit.pen.text(left.center_top() + vec2(0.0, 74.0), Align2::CENTER_TOP, clock.date, kit.font(12.0), theme.muted);
         let px = super::kit::art_pixel(ui.ctx().pixels_per_point(), 5.0);

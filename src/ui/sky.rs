@@ -1,10 +1,10 @@
-//! The night sky behind the text: stars that twinkle, a faint band of haze, and
-//! a shooting star now and then. It is see-through, so the glass and your
-//! desktop stay visible between the stars.
+//! The night sky behind the text: stars that twinkle, and a shooting star now
+//! and then. It is see-through, so the glass and your desktop stay visible
+//! between the stars.
 
 use std::f32::consts::TAU;
 
-use eframe::egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Vec2, pos2, vec2};
+use eframe::egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Vec2, vec2};
 
 use crate::theme::{Theme, fade, hex, mix};
 
@@ -12,7 +12,7 @@ use crate::theme::{Theme, fade, hex, mix};
 pub const METEOR: f32 = 1.1;
 
 /// One star for this many square points.
-const SPARSE: f32 = 4600.0;
+const SPARSE: f32 = 6200.0;
 
 pub struct Sky<'a> {
     pub theme: &'a Theme,
@@ -31,16 +31,6 @@ fn strewn(i: u32) -> f32 {
     x = (x ^ (x >> 15)).wrapping_mul(0x85eb_ca6b);
     x = (x ^ (x >> 13)).wrapping_mul(0xc2b2_ae35);
     ((x ^ (x >> 16)) >> 8) as f32 / (1 << 24) as f32
-}
-
-/// Smooth hills of scattered numbers, for the haze.
-fn cloudy(at: Pos2) -> f32 {
-    let (x0, y0) = (at.x.floor(), at.y.floor());
-    let ease = |t: f32| t * t * (3.0 - 2.0 * t);
-    let (tx, ty) = (ease(at.x - x0), ease(at.y - y0));
-    let corner = |dx: f32, dy: f32| strewn(((x0 + dx) as i32 as u32).wrapping_mul(7919) ^ ((y0 + dy) as i32 as u32));
-    let across = |dy: f32| corner(0.0, dy) * (1.0 - tx) + corner(1.0, dy) * tx;
-    across(0.0) * (1.0 - ty) + across(1.0) * ty
 }
 
 /// A round glow that fades out towards its edge.
@@ -81,46 +71,10 @@ impl Sky<'_> {
             return;
         }
         let painter = painter.with_clip_rect(window);
-        self.haze(&painter, window);
         self.stars(&painter, window);
         if let Some((part, way)) = self.meteor {
             self.shooting_star(&painter, window, part, way);
         }
-    }
-
-    /// Midnight blue from above, and a band like the Milky Way across it.
-    fn haze(&self, painter: &Painter, window: Rect) {
-        const COLUMNS: usize = 36;
-        const ROWS: usize = 22;
-        let strong = if self.theme.light { 0.35 } else { 1.0 };
-        let mut mesh = Mesh::default();
-        for row in 0..=ROWS {
-            for column in 0..=COLUMNS {
-                let part = vec2(column as f32 / COLUMNS as f32, row as f32 / ROWS as f32);
-                let at = part * window.size() / 210.0;
-                let drift = self.time * 0.006;
-                let cloud = cloudy(pos2(at.x + drift, at.y)) * 0.62 + cloudy(pos2(at.x * 2.3 + 40.0, at.y * 2.3 - drift)) * 0.38;
-                // The band runs from the lower left to the upper right.
-                let off = (part.y - (0.95 - part.x * 0.95) + (cloud - 0.5) * 0.22) / 0.24;
-                let band = (-off * off).exp() * (0.25 + cloud);
-                let above = (1.0 - part.y * 1.3).max(0.0);
-                let color = mix(hex(0x3d52b8), hex(0x8a62c4), (cloud * 1.5 - 0.35).clamp(0.0, 1.0));
-                let color = mix(color, self.theme.accent, 0.1);
-                mesh.colored_vertex(
-                    window.min + part * window.size(),
-                    fade(color, (band * 0.2 + above * 0.07) * strong * self.on),
-                );
-            }
-        }
-        let wide = COLUMNS as u32 + 1;
-        for row in 0..ROWS as u32 {
-            for column in 0..COLUMNS as u32 {
-                let i = row * wide + column;
-                mesh.add_triangle(i, i + 1, i + wide);
-                mesh.add_triangle(i + 1, i + wide, i + wide + 1);
-            }
-        }
-        painter.add(Shape::mesh(mesh));
     }
 
     fn stars(&self, painter: &Painter, window: Rect) {
@@ -143,9 +97,9 @@ impl Sky<'_> {
             if bright > 0.3 {
                 glow(painter, at, Vec2::splat(size * 8.0), fade(ink, 0.2 * shown));
             }
-            if bright > 0.72 {
+            if bright > 0.86 {
                 // The brightest have rays.
-                let long = 5.0 + 6.0 * bright * twinkle;
+                let long = 4.0 + 4.0 * bright * twinkle;
                 for way in [vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0)] {
                     streak(painter, at, at + way * long, 1.1, fade(ink, 0.55 * shown));
                 }
@@ -182,13 +136,5 @@ mod tests {
             quarters[(x * 2.0) as usize + 2 * (y * 2.0) as usize] += 1;
         }
         assert!(quarters.iter().all(|n| (850..1150).contains(n)), "{quarters:?}");
-    }
-
-    #[test]
-    fn the_haze_has_no_jumps() {
-        for i in 0..400 {
-            let at = pos2(i as f32 * 0.037, i as f32 * 0.021);
-            assert!((cloudy(at) - cloudy(at + vec2(0.001, 0.001))).abs() < 0.01);
-        }
     }
 }

@@ -71,8 +71,14 @@ pub struct Config {
     pub warn_multiline_paste: bool,
     pub confirm_close: bool,
     pub shell_integration: bool,
-    /// Veloci's name and a few facts at the top of a new tab.
+    /// Veloci's name and a few words at the top of a new tab.
     pub greeting: bool,
+    /// What it calls you there. Empty means the name that Windows knows.
+    pub your_name: String,
+    /// Just a sign instead of the standard prompt. The window shows the folder.
+    pub short_prompt: bool,
+    /// A card around commands that take long or fail.
+    pub cards: bool,
     pub restore_tabs: bool,
     pub bell: Bell,
     pub always_on_top: bool,
@@ -95,10 +101,11 @@ pub struct CustomProfile {
     pub folder: String,
 }
 
-pub const FONT: &str = "JetBrains Mono";
+pub const FONT: &str = "Geist Mono";
+pub const SECOND_FONT: &str = "JetBrains Mono";
 pub const PIXEL_FONT: &str = "Departure Mono";
 
-const DESIGN: u32 = 1;
+const DESIGN: u32 = 2;
 
 impl Default for Config {
     fn default() -> Self {
@@ -117,9 +124,9 @@ impl Default for Config {
             motion: Motion::Full,
             milo: MiloSize::Big,
             font: FONT.into(),
-            font_size: 14.0,
-            line_height: 1.2,
-            padding: 12.0,
+            font_size: 14.5,
+            line_height: 1.3,
+            padding: 40.0,
             cursor: Cursor::Block,
             cursor_blink: false,
             scrollback: 20_000,
@@ -129,6 +136,9 @@ impl Default for Config {
             confirm_close: true,
             shell_integration: true,
             greeting: true,
+            your_name: String::new(),
+            short_prompt: true,
+            cards: true,
             restore_tabs: true,
             bell: Bell::Flash,
             always_on_top: false,
@@ -143,9 +153,21 @@ impl Default for Config {
 impl Config {
     /// Puts numbers from a hand-edited file back into a range that works.
     fn tidy(mut self) -> Self {
-        // The pixel font used to be the standard one, and was saved as such.
-        if self.design < DESIGN && self.font == PIXEL_FONT {
-            self.font = FONT.into();
+        // What used to be standard was saved as if you had chosen it.
+        let new = Self::default();
+        if self.design < 1 && self.font == PIXEL_FONT || self.design < 2 && self.font == SECOND_FONT {
+            self.font = new.font;
+        }
+        if self.design < 2 {
+            for (value, old, new) in [
+                (&mut self.font_size, 14.0, new.font_size),
+                (&mut self.line_height, 1.2, new.line_height),
+                (&mut self.padding, 12.0, new.padding),
+            ] {
+                if *value == old {
+                    *value = new;
+                }
+            }
         }
         self.design = DESIGN;
         // "Nothing" used to be a choice of its own.
@@ -156,7 +178,7 @@ impl Config {
         self.scenery = self.scenery.clamp(0.0, 100.0);
         self.font_size = self.font_size.clamp(8.0, 40.0);
         self.line_height = self.line_height.clamp(0.9, 2.0);
-        self.padding = self.padding.clamp(0.0, 48.0);
+        self.padding = self.padding.clamp(0.0, 160.0);
         self.scrollback = self.scrollback.clamp(100, 200_000);
         self
     }

@@ -210,6 +210,37 @@ impl Short {
     }
 }
 
+/// Whether a command is a job that will be done at some point. Other shells,
+/// calculators and the like wait for you instead.
+pub fn is_job(command: &str) -> bool {
+    if matches!(part_for(command), Lasting::Agent | Lasting::Remote | Lasting::Reading) {
+        return false;
+    }
+    const TALKERS: [&str; 16] = [
+        "bash",
+        "zsh",
+        "fish",
+        "sh",
+        "nu",
+        "cmd",
+        "powershell",
+        "pwsh",
+        "python",
+        "python3",
+        "py",
+        "ipython",
+        "node",
+        "irb",
+        "ghci",
+        "sqlite3",
+    ];
+    let mut words = command.split_whitespace();
+    let program = words.next().unwrap_or("").to_lowercase();
+    let program = program.rsplit(['/', '\\']).next().unwrap_or("").trim_end_matches(".exe");
+    // With a file or a command to run, they do have a job.
+    !(TALKERS.contains(&program) && words.all(|word| word.starts_with('-')))
+}
+
 /// What a command is about, going by its words.
 pub fn part_for(command: &str) -> Lasting {
     // `sudo`, `time` and settings like `A=1` come before the command itself.
@@ -441,5 +472,11 @@ mod tests {
         assert_eq!(milo.moment(), Some(Short::Failed));
         milo.react(Short::Typing, now + Duration::from_millis(1300));
         assert_eq!(milo.moment(), Some(Short::Typing));
+    }
+
+    #[test]
+    fn some_programs_wait_for_you() {
+        assert!(is_job("cargo build") && is_job("python train.py") && is_job("bash setup.sh"));
+        assert!(!is_job("python") && !is_job("pwsh.exe -NoLogo") && !is_job("ssh pi") && !is_job("vim a.txt"));
     }
 }

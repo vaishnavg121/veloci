@@ -42,8 +42,6 @@ ICONS = {
     "REFRESH": "refresh",
     "WINDOW": "select_window",
     "BRANCH": "graph_1",
-    "CHECK": "check",
-    "CROSS": "close",
     "PALETTE": "palette",
     "FULLSCREEN": "open_in_full",
     "TEXT": "text_fields",

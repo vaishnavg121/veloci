@@ -54,39 +54,23 @@ impl Profile {
     }
 
     /// Its picture, and the colour of the tile behind it.
-    pub fn icon(&self) -> (Sign, u32) {
+    /// What stands for it on its tab and in lists.
+    pub fn sign(&self) -> Sign {
         match &self.kind {
-            Kind::PowerShell | Kind::Cmd if self.name.contains("Developer") => (Sign::Icon(icons::CODE), 0x7a5bb0),
-            Kind::PowerShell if self.name.contains('7') => (Sign::Letters(">7"), 0x45598a),
-            Kind::PowerShell => (Sign::Letters(">_"), 0x3a72bd),
-            Kind::Cmd => (Sign::Letters("C:"), 0x565c66),
-            Kind::Wsl(name) => (Sign::Letters("~$"), linux_color(name)),
-            Kind::Bash if self.name.contains("Git") => (Sign::Icon(icons::GIT), 0xb9583f),
-            Kind::Bash => (Sign::Letters("~$"), 0x3f8f6b),
-            Kind::Ssh => (Sign::Icon(icons::REMOTE), 0x2f8a8a),
-            Kind::Other => (Sign::Icon(icons::TERMINAL), 0x68707c),
+            Kind::PowerShell | Kind::Cmd if self.name.contains("Developer") => Sign::Icon(icons::CODE),
+            Kind::PowerShell if self.name.contains('7') => Sign::Letters(">7"),
+            Kind::PowerShell => Sign::Letters(">_"),
+            Kind::Cmd => Sign::Letters("C:"),
+            Kind::Bash if self.name.contains("Git") => Sign::Icon(icons::GIT),
+            Kind::Bash | Kind::Wsl(_) => Sign::Letters("~$"),
+            Kind::Ssh => Sign::Icon(icons::REMOTE),
+            Kind::Other => Sign::Icon(icons::TERMINAL),
         }
     }
 
     pub fn can_be_admin(&self) -> bool {
         matches!(self.kind, Kind::PowerShell | Kind::Cmd)
     }
-}
-
-fn linux_color(name: &str) -> u32 {
-    let name = name.to_lowercase();
-    [
-        ("ubuntu", 0xd9592b),
-        ("debian", 0xb8315a),
-        ("kali", 0x3568b8),
-        ("arch", 0x2a87bd),
-        ("fedora", 0x3c6eb4),
-        ("suse", 0x5a9e35),
-        ("alpine", 0x2c6486),
-    ]
-    .iter()
-    .find(|(part, _)| name.contains(part))
-    .map_or(0x3f8f6b, |(_, color)| *color)
 }
 
 /// Goes by the program's file name.

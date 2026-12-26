@@ -2,11 +2,22 @@
 
 A calm glass terminal for Windows with every shell you have, and Milo the dinosaur, who lives at the bottom and reacts to what happens. Written in Rust.
 
-![Veloci with the background on](docs/veloci.png)
+![A new tab](docs/veloci.png)
+
+![A failed command and a build, each on its own card](docs/cards.png)
 
 ## Run it
 
 Double-click `veloci.exe`. `veloci.exe C:\code` opens in a folder, and `veloci.exe -p Ubuntu` opens a shell by name.
+
+## The window
+
+- A thin **frame** of glass goes around everything. Your tabs hang from the top, and the launcher, settings and questions all grow out of the frame.
+- The **dock** at the bottom has the launcher, split, find, the night sky and settings. Milo walks on it. Right of it are your folder and git branch. Click one to copy it.
+- Most commands are plain text. One that takes over 2 seconds or fails gets a **card**, with its time or exit code at the right. Settings > Look > Commands turns that off.
+- While a long command runs, Milo comes up to the top edge and shows how far it is. Move the mouse up there to get your tabs back.
+- The prompt is only a `❯`, as the folder is at the bottom right. A prompt that you set up yourself stays as it is. Settings > Terminal has a switch for it, and a field for what Veloci should call you.
+- Click the clock for the **dashboard**.
 
 ## Shells
 
@@ -34,7 +45,7 @@ The launcher (Ctrl+Shift+P) lists everything. These are the main ones:
 | Ctrl+Shift+W, Ctrl+Shift+Z | Close the pane, reopen the last tab |
 | Ctrl+Shift+F | Find in the output |
 | Ctrl+Comma, Ctrl+Shift+B | Settings, dashboard |
-| Ctrl+Shift+G, or the moon button in the bar | Background on or off |
+| Ctrl+Shift+G, or the moon button in the dock | Background on or off |
 | Ctrl+C, Ctrl+V | Copy the selection (or stop the command), paste |
 | Ctrl+click | Open a web address |
 | F11, Windows key + ` | Full screen, show or hide Veloci from anywhere |
@@ -55,10 +66,10 @@ Change any of them under `[keys]` in the settings file: `"ctrl+shift+m" = "zoom-
 | A command took over 2 seconds and worked | Celebrates |
 | A command fails | Cries |
 | You press Ctrl+C | Salutes, or has a coffee |
-| A command in another tab ends | Tells you |
+| A longer command in another tab ends | Tells you |
 | Nothing for 3 minutes | Falls asleep |
+| The launcher opens | Rides up on it |
 | You click him | Is happy. Click five times fast and see. |
-
 
 ## Build it yourself
 
@@ -79,20 +90,21 @@ Change any of them under `[keys]` in the settings file: `"ctrl+shift+m" = "zoom-
 - The **background** is a night sky, drawn in `src/ui/sky.rs`. It is see-through, so your desktop shows between the stars. The moon button switches it on and off, and Settings > Look > Strength sets how bright it is.
 - The **name** at the top of a new tab is ordinary text, made in `src/greeting.rs`. Veloci puts it into an environment variable, a named piece of text that a program hands to the ones it starts, and the shell prints it. So it scrolls away as you work.
 - The **window** is see-through, and Windows 11 frosts your desktop behind it (acrylic). Settings > Look > Glass sets how much.
-- **Panels** are real glass: `src/ui/glass.rs` holds a shader, a small program for the graphics card. It copies what is on screen behind a panel, blurs it, bends it along the rounded edge and lets the edge shine towards your mouse. Clicks send ripples through it, a band of light sweeps over it when a longer command worked.
-- The **pills** at the bottom show your folder, your git branch and how the last command went. Click the first two to copy them.
+- The **frame** and its panels are one shape. The graphics card works out for each pixel how far it is from the nearest edge, and where two parts meet it rounds the inner corner. That is why a panel seems to flow out of the edge. Parts are collected with `attach` in `src/ui/window.rs`.
+- They are real glass: `src/ui/glass.rs` holds a shader, a small program for the graphics card. It copies what is on screen behind a panel, blurs it, bends it along the rounded edge and lets the edge shine towards your mouse. Clicks send ripples through it, a band of light sweeps over it when a longer command worked.
+- The **cards** need to know which lines belong to which command, even after scrolling. Terminals can attach a web address to text, so `signals.rs` attaches one of ours, such as `veloci:12`, and `view.rs` looks for it.
 
 | File | Job |
 | --- | --- |
-| `src/ui/sky.rs` | The stars, the haze and the shooting stars. |
+| `src/ui/sky.rs` | The stars and the shooting stars. |
 | `src/ui/glass.rs` | Every kind of glass (`Sort`), and the shader. |
-| `src/greeting.rs` | The name and the facts at the top of a new tab. |
+| `src/greeting.rs` | The name and the welcome at the top of a new tab. |
 | `assets/tools/icons.py` | Picks the icons out of Material Symbols. Add a line there for a new one. |
 | `src/theme.rs` | Every colour. Copy a scheme in `SCHEMES` to make your own. |
 | `src/milo/sprite.rs` | Milo as letters, one for each pixel. |
 | `src/milo/walk.rs` | How he strolls, runs and jumps. |
 | `src/milo/mood.rs` | Which act follows what. `part_for` reads the command. |
-| `src/ui/` | The top bar, launcher, dashboard, settings and night sky. |
+| `src/ui/` | The frame, tabs, dock, launcher, dashboard, settings and night sky. |
 | `src/app.rs` | Ties it together: tabs, keys, news from the shells. |
 | `src/panes.rs` | Tabs as trees of split panes. |
 | `src/profiles.rs` | Finds the shells. |
@@ -103,4 +115,4 @@ Change any of them under `[keys]` in the settings file: `"ctrl+shift+m" = "zoom-
 
 Settings are in `%APPDATA%\Veloci\settings.toml`.
 
-The fonts Rubik (The Rubik Project Authors), JetBrains Mono (The JetBrains Mono Project Authors) and Departure Mono (Helena Zhang) are under the SIL Open Font License. The icons are from Material Symbols (Google), under the Apache License 2.0. Their licences are in `assets`.
+The fonts Geist and Geist Mono (Vercel and basement.studio), JetBrains Mono (The JetBrains Mono Project Authors) and Departure Mono (Helena Zhang) are under the SIL Open Font License. The icons are from Material Symbols (Google), under the Apache License 2.0. Their licences are in `assets`.

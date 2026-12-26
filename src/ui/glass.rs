@@ -35,8 +35,6 @@ const RIPPLES: usize = 3;
 pub enum Sort {
     /// A panel with text that opens on top.
     Sheet,
-    /// A part of the bar.
-    Bar,
     /// Milo's words, tips and the like.
     Bubble,
     /// Slides over other glass to mark something.
@@ -95,6 +93,7 @@ impl Kit<'_> {
             light: room.light,
             ripples: room.ripples.clone(),
             sweep: room.sweep,
+            frame: None,
         };
         let deep = if t.light { t.background } else { mix(t.background, Color32::BLACK, 0.6) };
         let (slab, shadow) = match sort {
@@ -111,7 +110,6 @@ impl Kit<'_> {
                 },
                 0.42,
             ),
-            Sort::Bar => (Slab { tint: deep, cover: if t.light { 0.4 } else { 0.3 }, ..base }, 0.22),
             Sort::Bubble => (Slab { tint: deep, cover: 0.55, blur: 14.0, bevel: 8.0, bend: 8.0, ..base }, 0.25),
             Sort::Lens => (Slab { tint: t.text, cover: 0.09, blur: 0.0, bend: 0.0, gleam: 0.7, ..base }, 0.0),
             Sort::Card => (Slab { tint: t.text, cover: 0.045, blur: 0.0, bend: 0.0, gleam: 0.45, sweep: None, ..base }, 0.0),
@@ -151,7 +149,7 @@ impl Kit<'_> {
         let t = self.theme;
         let (fill, line) = match sort {
             Sort::Sheet => (fade(t.surface, 0.96), 0.16),
-            Sort::Bar | Sort::Bubble => (fade(t.surface, 0.85), 0.14),
+            Sort::Bubble => (fade(t.surface, 0.85), 0.14),
             Sort::Lens => (fade(t.text, 0.1), 0.0),
             Sort::Card => (fade(t.text, 0.06), 0.0),
             Sort::Gel(color, cover) => (fade(color, cover), 0.0),
@@ -199,6 +197,91 @@ impl Kit<'_> {
     }
 }
 
+/// The frame around the window. Panels are parts of it: where one touches the
+/// edge, the two flow together like drops of water.
+#[derive(Clone)]
+pub struct Frame {
+    /// The opening in the middle, and how round its corners are.
+    pub hole: Rect,
+    pub round: f32,
+    /// Panels that grow out of the edge, each with its own corners.
+    pub parts: Vec<(Rect, f32)>,
+    /// How dark its shadow is, from 0 to 1.
+    pub shade: f32,
+}
+
+impl Frame {
+    /// Strips along the four edges that hold the frame, its parts and their
+    /// shadow. They don't overlap.
+    fn strips(&self, window: Rect) -> [Rect; 4] {
+        // What the shadow and the round inner corners need.
+        const MORE: f32 = 56.0;
+        let mut inner = self.hole.intersect(window).shrink(MORE);
+        for (part, _) in &self.parts {
+            let part = part.expand(MORE);
+            // It sticks out from one edge. Go by the one that costs least.
+            let costs = [
+                (part.bottom() - inner.top()).max(0.0) * inner.width(),
+                (inner.bottom() - part.top()).max(0.0) * inner.width(),
+                (part.right() - inner.left()).max(0.0) * inner.height(),
+                (inner.right() - part.left()).max(0.0) * inner.height(),
+            ];
+            let least = (0..4).min_by(|a, b| costs[*a].total_cmp(&costs[*b])).unwrap_or(0);
+            match least {
+                0 => inner.min.y = inner.min.y.max(part.bottom()),
+                1 => inner.max.y = inner.max.y.min(part.top()),
+                2 => inner.min.x = inner.min.x.max(part.right()),
+                _ => inner.max.x = inner.max.x.min(part.left()),
+            }
+            inner.max = inner.max.max(inner.min);
+        }
+        [
+            window.with_max_y(inner.top()),
+            window.with_min_y(inner.bottom()),
+            Rect::from_x_y_ranges(window.left()..=inner.left(), inner.y_range()),
+            Rect::from_x_y_ranges(inner.right()..=window.right(), inner.y_range()),
+        ]
+    }
+}
+
+/// The shader has room for this many parts.
+const PARTS: usize = 8;
+
+impl Kit<'_> {
+    pub fn frame(&self, window: Rect, frame: Frame) -> Shape {
+        let t = self.theme;
+        if !self.room.glass.works() {
+            let fill = fade(t.surface, 0.96);
+            let sides = [
+                window.with_max_y(frame.hole.top()),
+                window.with_min_y(frame.hole.bottom()),
+                window.with_max_x(frame.hole.left()),
+                window.with_min_x(frame.hole.right()),
+            ];
+            let sides = sides.into_iter().map(|side| self.pen.filled(side, 0.0, fill));
+            return Shape::Vec(
+                sides.chain(frame.parts.iter().map(|(rect, round)| self.pen.filled(*rect, *round, fill))).collect(),
+            );
+        }
+        let slab = Slab {
+            rect: self.pen.snap(window),
+            round: 0.0,
+            tint: if t.light { t.surface } else { mix(t.glass(), t.text, 0.045) },
+            cover: if t.light { 0.6 } else { 0.55 },
+            blur: 30.0,
+            bevel: 14.0,
+            bend: 16.0,
+            shine: Color32::WHITE,
+            gleam: 1.25,
+            light: self.room.light,
+            ripples: self.room.ripples.clone(),
+            sweep: self.room.sweep,
+            frame: Some(frame),
+        };
+        self.room.glass.shape(self.ui.scope_id().with("frame"), slab)
+    }
+}
+
 /// One piece of glass. Sizes are in points.
 #[derive(Clone)]
 pub struct Slab {
@@ -216,6 +299,8 @@ pub struct Slab {
     pub light: Pos2,
     pub ripples: Vec<(Pos2, f32)>,
     pub sweep: Option<f32>,
+    /// The piece is a frame. Then `round` doesn't count.
+    pub frame: Option<Frame>,
 }
 
 /// The shader, once it is ready, and one texture for each panel.
@@ -382,6 +467,26 @@ impl Renderer {
                 ripples[i * 3..][..3].copy_from_slice(&[x, y, age / RIPPLE]);
             }
             gl.uniform_3_f32_slice(place("u_ripples").as_ref(), &ripples);
+            // The frame's opening and its parts, as left, bottom, right and top.
+            let sides = |rect: Rect| {
+                let ([x0, y1], [x1, y0]) = (inside(rect.min), inside(rect.max));
+                [x0, y0, x1, y1]
+            };
+            let (mut places, mut rounds) = ([0.0; PARTS * 4], [0.0; PARTS]);
+            let mut count = -1;
+            if let Some(frame) = &slab.frame {
+                gl.uniform_4_f32_slice(place("u_hole").as_ref(), &sides(frame.hole));
+                one("u_round", frame.round * scale);
+                count = frame.parts.len().min(PARTS) as i32;
+                for (i, (rect, round)) in frame.parts.iter().take(PARTS).enumerate() {
+                    places[i * 4..][..4].copy_from_slice(&sides(*rect));
+                    rounds[i] = round * scale;
+                }
+            }
+            gl.uniform_1_i32(place("u_count").as_ref(), count);
+            one("u_shade", slab.frame.as_ref().map_or(0.0, |frame| frame.shade));
+            gl.uniform_4_f32_slice(place("u_parts").as_ref(), &places);
+            gl.uniform_1_f32_slice(place("u_rounds").as_ref(), &rounds);
             // Out of sight when there is none.
             one("u_sweep", slab.sweep.map_or(-9.0, |part| part * 1.6 - 0.3));
             four("u_tint", slab.tint, slab.cover);
@@ -391,7 +496,18 @@ impl Renderer {
             gl.disable(glow::BLEND);
             gl.viewport(left, bottom, size[0], size[1]);
             gl.bind_vertex_array(Some(self.vertices));
-            gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+            match &slab.frame {
+                None => gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4),
+                // Most of the opening stays as it is, so leave it out.
+                Some(frame) => {
+                    gl.enable(glow::SCISSOR_TEST);
+                    for strip in frame.strips(slab.rect) {
+                        let (x, y) = (on(strip.left()), height - on(strip.bottom()));
+                        gl.scissor(x, y, (on(strip.right()) - x).max(0), (height - on(strip.top()) - y).max(0));
+                        gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+                    }
+                }
+            }
             gl.bind_vertex_array(None);
         }
     }
@@ -430,14 +546,35 @@ uniform vec4 u_tint;
 uniform vec4 u_shine;
 uniform vec3 u_ripples[3];
 uniform float u_sweep;
+uniform int u_count;
+uniform float u_shade;
+uniform vec4 u_hole;
+uniform vec4 u_parts[8];
+uniform float u_rounds[8];
 in vec2 v_at;
 out vec4 color;
+
+// Distance to the edge of a box with round corners, positive inside.
+float box(vec2 at, vec4 sides, float r) {
+    vec2 q = abs(at - (sides.xy + sides.zw) * 0.5) - (sides.zw - sides.xy) * 0.5 + r;
+    return r - length(max(q, 0.0)) - min(max(q.x, q.y), 0.0);
+}
 
 // Distance to the edge, for the smooth shape of the glass.
 float depth(vec2 at) {
     float r = max(u_round, 0.001);
-    vec2 q = abs(at - u_size * 0.5) - u_size * 0.5 + r;
-    return r - length(max(q, 0.0)) - min(max(q.x, q.y), 0.0);
+    if (u_count < 0) return box(at, vec4(0.0, 0.0, u_size), r);
+    // A frame is all but its opening. Its parts are joined on with a round
+    // inner corner instead of a sharp one.
+    float away = box(at, u_hole, r);
+    float soft = 16.0 * u_scale;
+    for (int i = 0; i < 8; i++) {
+        if (i >= u_count) break;
+        float part = -box(at, u_parts[i], u_rounds[i]);
+        vec2 near = max(vec2(soft - away, soft - part), 0.0);
+        away = max(soft, min(away, part)) - length(near);
+    }
+    return -away;
 }
 
 vec4 behind(vec2 at, float blur) {
@@ -456,6 +593,19 @@ vec4 behind(vec2 at, float blur) {
 void main() {
     float edge = depth(v_at);
     float deep = max(edge, 0.0);
+    vec4 bare = textureLod(u_behind, (v_at + u_from) / u_region, 0.0);
+    float cover = u_tint.a;
+    if (u_count >= 0) {
+        // Its shadow falls into the opening.
+        float shade = u_shade * exp(min(edge, 0.0) / (13.0 * u_scale));
+        bare = vec4(bare.rgb * (1.0 - shade), mix(bare.a, 1.0, shade));
+        if (edge < -1.0) {
+            color = bare;
+            return;
+        }
+        // Clear at the edge, and calm where there are words.
+        cover = mix(cover, 0.86, smoothstep(6.0, 60.0, edge / u_scale));
+    }
     vec2 e = vec2(1.0, 0.0);
     vec2 out_ = vec2(depth(v_at - e.xy) - depth(v_at + e.xy), depth(v_at - e.yx) - depth(v_at + e.yx));
     vec2 normal = out_ / max(length(out_), 0.001);
@@ -479,8 +629,8 @@ void main() {
     // Frosted glass makes colours a little richer.
     float grey = dot(seen.rgb, vec3(0.3, 0.6, 0.1));
     seen.rgb = max(mix(vec3(grey), seen.rgb, u_blur > 1.0 ? 1.25 : 1.0), 0.0);
-    vec3 mixed = mix(seen.rgb, u_tint.rgb, u_tint.a);
-    float solid = mix(seen.a, 1.0, u_tint.a);
+    vec3 mixed = mix(seen.rgb, u_tint.rgb, cover);
+    float solid = mix(seen.a, 1.0, cover);
 
     vec2 toward = u_light - v_at;
     float facing = dot(normal, toward / max(length(toward), 1.0));
@@ -501,7 +651,35 @@ void main() {
     solid = clamp(solid + light, 0.0, 1.0);
     vec4 glass = vec4(clamp(mixed, 0.0, solid), solid);
     // Smooth corners: at the border, a part of what is behind stays.
-    vec4 bare = textureLod(u_behind, (v_at + u_from) / u_region, 0.0);
     color = mix(bare, glass, clamp(edge + 0.5, 0.0, 1.0));
 }
 ";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::pos2;
+
+    #[test]
+    fn strips_cover_all_parts_once() {
+        let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0));
+        let part = |x0, y0, x1, y1| (Rect::from_min_max(pos2(x0, y0), pos2(x1, y1)), 20.0);
+        let sets = [
+            vec![part(500.0, -60.0, 700.0, 54.0), part(500.0, 748.0, 700.0, 860.0), part(900.0, 760.0, 1260.0, 860.0)],
+            vec![part(730.0, -60.0, 1260.0, 860.0), part(400.0, -60.0, 600.0, 300.0)],
+            vec![part(300.0, 400.0, 900.0, 860.0), part(-60.0, -60.0, 1260.0, 860.0)],
+        ];
+        for parts in sets {
+            let frame = Frame { hole: window.shrink(9.0), round: 20.0, parts, shade: 0.3 };
+            let strips = frame.strips(window);
+            for x in (5..1200).step_by(10) {
+                for y in (5..800).step_by(10) {
+                    let at = pos2(x as f32 + 0.3, y as f32 + 0.3);
+                    let count = strips.iter().filter(|strip| strip.contains(at)).count();
+                    let needed = frame.parts.iter().any(|(part, _)| part.contains(at)) || !frame.hole.contains(at);
+                    assert!(count == 1 || count == 0 && !needed, "{at:?} {count}");
+                }
+            }
+        }
+    }
+}

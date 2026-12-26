@@ -122,25 +122,26 @@ impl App {
         let first = (state.chosen + 1).saturating_sub(shown);
 
         let width = 600.0_f32.min(layout.window.width() - 32.0);
-        let height = shown as f32 * ROW + 66.0;
-        let bottom = layout.window.bottom() - 14.0 + (1.0 - come) * (height + 20.0);
+        let height = shown as f32 * ROW + 74.0;
+        let bottom = layout.window.bottom() - 4.0 + (1.0 - come) * (height + 20.0);
         let rect = Rect::from_min_size(pos2(layout.hole.center().x - width / 2.0, bottom - height), vec2(width, height));
         let rect = rect.translate(vec2((layout.window.left() + 16.0 - rect.left()).max(0.0), 0.0));
         Kit::new(ui, &theme).hit(rect, "launcher");
-        self.sheet(ui, layout, rect);
+        self.attach(rect.with_max_y(rect.bottom() + 60.0), 24.0);
 
         let pointer_moved = ui.input(|input| input.pointer.delta() != vec2(0.0, 0.0));
         let mut launched = None;
         {
             let kit = Kit::new(ui, &theme);
-            let row_at =
-                |slot: usize| Rect::from_min_size(rect.min + vec2(8.0, 8.0 + slot as f32 * ROW), vec2(rect.width() - 16.0, ROW));
+            let row_at = |slot: usize| {
+                Rect::from_min_size(rect.min + vec2(12.0, 12.0 + slot as f32 * ROW), vec2(rect.width() - 24.0, ROW))
+            };
             // Moves along with the panel while that rises.
             let chosen = (shown > 0 && come >= 1.0 - 1e-3).then(|| row_at(state.chosen - first));
             if come < 1.0 - 1e-3 && shown > 0 {
-                kit.glass("chosen still", row_at(state.chosen - first), 8.0, Sort::Gel(theme.accent, 0.3));
+                kit.glass("chosen still", row_at(state.chosen - first), 12.0, Sort::Gel(theme.accent, 0.3));
             }
-            ui.painter().add(kit.drop("chosen", chosen, 8.0, Sort::Gel(theme.accent, 0.3)));
+            ui.painter().add(kit.drop("chosen", chosen, 12.0, Sort::Gel(theme.accent, 0.3)));
             for (slot, index) in (first..first + shown).enumerate() {
                 let entry = &entries[index];
                 let row = row_at(slot);
@@ -154,7 +155,7 @@ impl App {
                 let spot = row.left_center() + vec2(24.0, 0.0);
                 match &entry.does {
                     Does::Open(index) => {
-                        kit.pen.tile(spot, self.profiles[*index].icon(), 1.0);
+                        kit.pen.sign(spot, self.profiles[*index].sign(), if on { theme.accent } else { quiet });
                     }
                     Does::Scheme(name) => {
                         let scheme = crate::theme::Theme::named(name);
@@ -188,11 +189,11 @@ impl App {
                     launched = Some(entry.clone());
                 }
             }
-            let input = Rect::from_min_max(pos2(rect.left() + 10.0, rect.bottom() - 48.0), rect.max - vec2(10.0, 10.0));
-            kit.glass("launcher well", input, 10.0, Sort::Well);
+            let input = Rect::from_min_max(pos2(rect.left() + 12.0, rect.bottom() - 50.0), rect.max - vec2(12.0, 12.0));
+            kit.glass("launcher well", input, 12.0, Sort::Well);
             kit.icon(input.left_center() + vec2(22.0, 0.0), icons::SEARCH, theme.muted);
         }
-        let line = Rect::from_min_max(pos2(rect.left() + 54.0, rect.bottom() - 42.0), rect.max - vec2(22.0, 16.0));
+        let line = Rect::from_min_max(pos2(rect.left() + 58.0, rect.bottom() - 44.0), rect.max - vec2(24.0, 18.0));
         let font = Kit::new(ui, &theme).font(13.0);
         let response = field(ui, line, "launcher", &mut state.text, "Search, or > for actions", font, &theme);
         if !self.closing {

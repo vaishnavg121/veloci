@@ -9,7 +9,7 @@ use eframe::egui::{
 
 use super::glass::{Room, Sort};
 use super::icons::Icon;
-use crate::theme::{Theme, fade, hex, mix};
+use crate::theme::{Theme, fade, mix};
 
 /// Draws shapes and text.
 #[derive(Clone)]
@@ -29,7 +29,7 @@ fn round(rect: Rect, radius: f32) -> CornerRadius {
     CornerRadius::from(radius.min(rect.width().min(rect.height()) / 2.0).max(0.0))
 }
 
-/// What stands on a shell's tile.
+/// What stands for a shell.
 #[derive(Clone, Copy)]
 pub enum Sign {
     Letters(&'static str),
@@ -82,25 +82,14 @@ impl Pen {
         self.painter.text(center, Align2::CENTER_CENTER, art, FontId::new(size, FontFamily::Name("icons".into())), color);
     }
 
-    /// A shell's sign on a tile in its colour. `strength` fades it, from 0 to 1.
-    pub fn tile(&self, center: Pos2, (sign, color): (Sign, u32), strength: f32) {
-        let color = hex(color);
-        let rect = Rect::from_center_size(center, vec2(22.0, 20.0));
-        self.fill(rect, 6.0, fade(color, 0.9 * strength));
-        // Light from above.
-        self.fill(Rect::from_min_max(rect.min, pos2(rect.right(), center.y)), 6.0, fade(Color32::WHITE, 0.08 * strength));
-        let ink = fade(Color32::WHITE, strength);
+    /// A shell's sign, as plain letters or an icon.
+    pub fn sign(&self, center: Pos2, sign: Sign, ink: Color32) {
         match sign {
             Sign::Letters(letters) => {
-                self.painter.text(
-                    center,
-                    Align2::CENTER_CENTER,
-                    letters,
-                    FontId::new(10.5, FontFamily::Name("signs".into())),
-                    ink,
-                );
+                let font = FontId::new(13.0, FontFamily::Name("signs".into()));
+                self.painter.text(center, Align2::CENTER_CENTER, letters, font, ink);
             }
-            Sign::Icon(icon) => self.icon(center, icon, 14.0, ink),
+            Sign::Icon(icon) => self.icon(center, icon, 17.0, ink),
         }
     }
 
@@ -134,6 +123,11 @@ pub fn label(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
 }
 
+/// Thin letters, for large words.
+pub fn light(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("light".into()))
+}
+
 pub fn heading(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("heading".into()))
 }
@@ -146,6 +140,25 @@ pub struct Kit<'a> {
     pub pen: Pen,
     pub theme: &'a Theme,
     pub room: Room,
+}
+
+/// A thin line that fills up. When nobody knows how far it is, a piece of it
+/// wanders along instead.
+pub fn progress_line(ui: &Ui, rect: Rect, part: Option<f32>, color: Color32, theme: &Theme) {
+    let pen = Pen::new(ui);
+    pen.fill(rect, 9.0, fade(theme.text, 0.12));
+    let (from, to) = match part {
+        Some(part) => (0.0, ui.ctx().animate_value_with_time(ui.scope_id().with("progress"), part, 0.3)),
+        None => {
+            let turn = (ui.input(|input| input.time) as f32 * 0.55).fract() * 1.35 - 0.35;
+            ui.ctx().request_repaint();
+            (turn.max(0.0), (turn + 0.35).min(1.0))
+        }
+    };
+    let at = |part: f32| rect.left() + rect.width() * part;
+    if to > from {
+        pen.fill(Rect::from_x_y_ranges(at(from)..=at(to), rect.y_range()), 9.0, color);
+    }
 }
 
 /// Words that show up next to something under the mouse.
