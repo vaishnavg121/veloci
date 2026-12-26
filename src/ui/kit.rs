@@ -120,28 +120,6 @@ impl Pen {
     }
 }
 
-/// The name in large, smooth letters, from the accent colour to the text's.
-/// `wave` runs from 0 to 1 again and again while something loads: a light that
-/// goes over the letters. Returns how wide it is.
-pub fn wordmark(painter: &Painter, corner: Pos2, tall: f32, theme: &Theme, wave: Option<f32>, on: f32) -> f32 {
-    let mut x = corner.x;
-    let count = crate::APP_NAME.len() as f32;
-    for (i, letter) in crate::APP_NAME.chars().enumerate() {
-        let part = i as f32 / (count - 1.0);
-        let color = mix(theme.accent, theme.text, part * 0.85);
-        let glow = wave.map_or(1.0, |wave| {
-            let away = (part - (wave * 1.6 - 0.3)).abs();
-            0.32 + 0.68 * (1.0 - away / 0.35).clamp(0.0, 1.0)
-        });
-        let galley = painter.layout_no_wrap(letter.into(), heading(tall * 0.92), Color32::WHITE);
-        let wide = galley.size().x;
-        let y = corner.y + (tall - galley.size().y) / 2.0;
-        painter.galley_with_override_text_color(pos2(x, y), galley, fade(color, glow * on));
-        x += wide;
-    }
-    x - corner.x
-}
-
 /// Text sizes in the pixel font, moved to the nearest one at which it is sharp:
 /// a multiple of 11 screen pixels.
 pub fn crisp(pixels_per_point: f32, size: f32) -> f32 {

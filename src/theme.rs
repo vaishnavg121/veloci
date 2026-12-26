@@ -104,6 +104,11 @@ fn brightness(color: Color32) -> f32 {
 
 impl Theme {
     /// The scheme with this name, or the first one.
+    /// The colour of the glass: nearly black, with a trace of the scheme's own.
+    pub fn glass(&self) -> Color32 {
+        if self.light { self.background } else { mix(self.background, Color32::BLACK, 0.8) }
+    }
+
     pub fn named(name: &str) -> Self {
         let scheme = SCHEMES.iter().find(|s| s.name == name).unwrap_or(&SCHEMES[0]);
         Self::new(hex(scheme.background), hex(scheme.text), scheme.accents.map(hex), scheme.ansi.map(hex))

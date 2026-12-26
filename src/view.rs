@@ -17,10 +17,9 @@ use eframe::egui::{
 
 use crate::config::{Config, Motion, PIXEL_FONT};
 use crate::session::{Listener, Session};
-use crate::signals::NAME_SIGN;
 use crate::theme::{Theme, fade, from_rgb};
-use crate::ui::kit::{crisp, label, wordmark};
-use crate::{boxdraw, input};
+use crate::ui::kit::{crisp, label};
+use crate::{boxdraw, greeting, input};
 
 /// How the text looks, for every pane.
 pub struct Look<'a> {
@@ -411,24 +410,33 @@ impl View {
         let time = ui.input(|input| input.time);
         let loading = session.ready.is_none();
         let still = look.config.motion == Motion::Off;
-        let fresh = session.ready.is_none_or(|at| at.elapsed().as_secs_f32() < 0.9);
-        let wave = (fresh && !still).then(|| (time as f32 * 0.8).fract());
-        let name_height = 3.0 * cell.size.y;
         let nothing_yet = cursor.point.line.0 == 0 && cursor.point.column.0 == 0 && offset == 0;
-        if loading && nothing_yet && session.greets {
+        if loading && nothing_yet && !session.greeting.is_empty() {
             cursor_shape = CursorShape::Hidden;
             let on = (session.started.elapsed().as_secs_f32() / 0.25).min(1.0);
-            let wide = wordmark(&painter, area.min, name_height, theme, wave, on);
+            // The name in the very place where the shell will print it, with a
+            // light that goes over it.
+            let wave = (time as f32 * 0.8).fract() * 90.0 - 20.0;
+            for (row, line) in session.greeting.iter().enumerate() {
+                for (column, (c, color)) in line.iter().enumerate().take_while(|(column, _)| *column < greeting::WIDE) {
+                    let away = (column as f32 + (6 - row) as f32 - wave).abs() / 13.0;
+                    let glow = if still { 1.0 } else { 0.3 + 0.7 * (1.0 - away).max(0.0) };
+                    let color = fade(*color, glow * on);
+                    paint_run(&painter, area, cell, Run { row, column, text: (*c).into(), color, flags: Flags::empty() });
+                }
+            }
+            let wide = greeting::WIDE as f32 * cell.size.x;
+            let name_height = session.greeting.len() as f32 * cell.size.y;
             // A line that fills up as if it knew how long it takes. It never
             // quite gets there, because nobody knows.
-            let line = Rect::from_min_size(area.min + vec2(3.0, name_height + 6.0), vec2(wide - 6.0, 2.0));
+            let line = Rect::from_min_size(area.min + vec2(0.0, name_height + 10.0), vec2(wide, 2.0));
             let part = 1.0 - (-session.started.elapsed().as_secs_f32() / 1.6).exp();
             painter.rect_filled(line, 1.0, fade(theme.text, 0.1 * on));
             painter.rect_filled(line.with_max_x(line.left() + line.width() * part), 1.0, fade(theme.accent, on));
             let words = format!("Starting {}", look.shell);
             painter.text(line.left_bottom() + vec2(0.0, 9.0), Align2::LEFT_TOP, words, label(12.5), fade(theme.muted, on));
         }
-        if fresh {
+        if loading {
             ui.ctx().request_repaint();
         }
 
@@ -482,11 +490,6 @@ impl View {
                 if flags.contains(Flags::STRIKEOUT) {
                     painter.hline(rect.x_range(), rect.center().y, stroke);
                 }
-            }
-            if c == NAME_SIGN {
-                runs.extend(open.take());
-                wordmark(&painter, rect.min, name_height, theme, wave, 1.0);
-                continue;
             }
             if !blank && boxdraw::draw(&painter, c, rect, color, cell.pixel) {
                 continue;

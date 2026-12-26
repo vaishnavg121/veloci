@@ -22,6 +22,7 @@ use alacritty_terminal::event::{OnResize, WindowSize};
 use alacritty_terminal::tty::{ChildEvent, EventedPty, EventedReadWrite};
 use polling::{Event, PollMode, Poller};
 
+use crate::greeting::{self, Line};
 use crate::profiles::{Kind, Profile};
 
 #[derive(Clone, PartialEq, Debug)]
@@ -219,29 +220,16 @@ $safe = $line.Replace('\\', '\\\\').Replace([string][char]10, '\\x0a').Replace('
 [Console]::Write($e + ']633;E;' + $safe + $b + $e + ']133;C' + $b) }; \
 $line } }";
 
-/// Stands for the name at the top of a new tab. `view.rs` draws the name three
-/// lines tall wherever this sign is, so it scrolls along with everything else.
-/// The sign is from the part of Unicode that is free for anyone's use.
-pub const NAME_SIGN: char = '\u{e9f0}';
-
-/// Prints that sign, and next to it a few facts, in PowerShell.
+/// Prints the name at the top of a new tab, in PowerShell. See `greeting.rs`.
 const POWERSHELL_GREETING: &str = "\
-& { $wide = try { $Host.UI.RawUI.WindowSize.Width } catch { 80 }; \
-$v = $PSVersionTable.PSVersion; $os = [Environment]::OSVersion; \
-$facts = @(@('shell', ('PowerShell ' + $v.Major + '.' + $v.Minor)), \
-@('system', $(if ($os.Platform -ne 'Win32NT') { [string]$os.Platform } \
-elseif ($os.Version.Build -ge 22000) { 'Windows 11' } else { 'Windows 10' })), \
-@('today', (Get-Date).ToString('dddd d MMMM'))); \
-0..2 | ForEach-Object { \
-$sign = if ($_ -eq 0) { [string][char]0xE9F0 } else { ' ' }; \
-if ($wide -lt 60) { Write-Host $sign } else { \
-Write-Host ($sign + (' ' * 24) + $facts[$_][0].PadRight(9)) -NoNewline -ForegroundColor DarkGray; \
-Write-Host $facts[$_][1] } }; \
-Write-Host '' }; ";
+if ($env:VELOCI_NAME) { \
+$env:VELOCI_NAME.Split('~') | ForEach-Object { Write-Host $_ }; Write-Host ''; \
+Remove-Item Env:VELOCI_NAME }; ";
 
-/// The same for bash, before the first prompt only. What bash starts inherits
-/// the mark, so a bash inside bash doesn't greet you again.
-const BASH_GREETING: &str = r#"if [ -z "$VELOCI_GREETED" ]; then export VELOCI_GREETED=1; __veloci_line() { if [ "${COLUMNS:-80}" -lt 60 ]; then printf '%b\n' "$1"; else printf '%b%24s\033[90m%-9s\033[0m%s\n' "$1" '' "$2" "$3"; fi; }; __veloci_line '\0356\0247\0260' shell "Bash ${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}"; __veloci_line ' ' system "$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-$OSTYPE}")"; __veloci_line ' ' today "$(date '+%A %-d %B')"; echo; unset -f __veloci_line; fi; "#;
+/// The same for bash. The variable goes afterwards, so that a bash inside bash
+/// doesn't greet you again.
+const BASH_GREETING: &str =
+    r#"if [ -n "$VELOCI_NAME" ]; then printf '%s\n' "$VELOCI_NAME" | tr '~' '\n'; echo; unset VELOCI_NAME; fi; "#;
 
 /// Runs before each bash prompt: how the last command went, and the folder.
 const BASH_PROMPT: &str = r#"printf '\033]133;D;%s\007\033]7;file://%s%s\007\033]133;A\007' "$__veloci_code" "$HOSTNAME" "$PWD""#;
@@ -251,7 +239,12 @@ const BASH_BEFORE: &str = r"\e]633;E;$(HISTTIMEFORMAT= history 1 2>/dev/null)\a\
 const CMD_PROMPT: &str = r"$e]133;D$e\$e]9;9;$P$e\$e]133;A$e\$P$G";
 
 /// Adds the marks to a shell that is about to start.
-pub fn hook(profile: &Profile, args: &mut Vec<String>, env: &mut HashMap<String, String>, greet: bool) {
+pub fn hook(profile: &Profile, args: &mut Vec<String>, env: &mut HashMap<String, String>, greeting: &[Line]) {
+    let greet = !greeting.is_empty();
+    let printed: Vec<String> = greeting.iter().map(greeting::printed).collect();
+    if greet && matches!(profile.kind, Kind::PowerShell | Kind::Bash | Kind::Wsl(_)) {
+        env.insert("VELOCI_NAME".into(), printed.join(&greeting::BETWEEN.to_string()));
+    }
     match &profile.kind {
         Kind::PowerShell => {
             let ours = if greet { format!("{POWERSHELL_GREETING}{POWERSHELL}") } else { POWERSHELL.to_owned() };
@@ -268,7 +261,15 @@ pub fn hook(profile: &Profile, args: &mut Vec<String>, env: &mut HashMap<String,
         Kind::Cmd => {
             env.insert("PROMPT".into(), CMD_PROMPT.into());
             if greet && args.is_empty() {
-                args.extend(["/k".into(), format!("echo {NAME_SIGN}&echo.&echo.&echo.")]);
+                // `|` and `/` mean something to Command Prompt. Only the late
+                // kind of variable, `!name!`, puts them in unread. That kind has
+                // to be asked for, so a second Command Prompt does the printing.
+                let mut parts = Vec::new();
+                for (i, line) in printed.into_iter().enumerate() {
+                    env.insert(format!("VELOCI_{i}"), line);
+                    parts.push(format!("echo !VELOCI_{i}!"));
+                }
+                args.extend(["/k".into(), format!("cmd /v:on /d /c {}&echo.", parts.join("^&"))]);
             }
         }
         Kind::Bash | Kind::Wsl(_) => {
@@ -279,7 +280,7 @@ pub fn hook(profile: &Profile, args: &mut Vec<String>, env: &mut HashMap<String,
             if matches!(profile.kind, Kind::Wsl(_)) {
                 // WSLENV names the variables that Windows hands to Linux.
                 let kept = std::env::var("WSLENV").map(|v| v + ":").unwrap_or_default();
-                env.insert("WSLENV".into(), format!("{kept}PROMPT_COMMAND:PS0:COLORTERM:TERM_PROGRAM"));
+                env.insert("WSLENV".into(), format!("{kept}PROMPT_COMMAND:PS0:VELOCI_NAME:COLORTERM:TERM_PROGRAM"));
             }
         }
         Kind::Ssh | Kind::Other => {}
@@ -339,6 +340,6 @@ mod tests {
         assert!(!POWERSHELL.contains('"') && !POWERSHELL_GREETING.contains('"'));
         // Windows allows 32,767 characters in all.
         assert!(POWERSHELL.len() + POWERSHELL_GREETING.len() < 6000);
-        assert!(POWERSHELL_GREETING.contains(&format!("0x{:X}", NAME_SIGN as u32)));
+        assert!(POWERSHELL_GREETING.contains(crate::greeting::BETWEEN) && BASH_GREETING.contains(crate::greeting::BETWEEN));
     }
 }

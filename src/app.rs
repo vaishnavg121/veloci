@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::actions::{Action, Keymap};
 use crate::config::{self, Backdrop, Bell, Config, MiloSize, Motion, Store};
+use crate::greeting;
 use crate::milo::mood::{Actor, Lasting, Short, part_for};
 use crate::milo::walk::{HOP, LEAP, Walk};
 use crate::panes::{Node, PaneId, Split, Tab, neighbour};
@@ -783,7 +784,7 @@ impl App {
             term.selection = None;
         }
         drop(term);
-        self.set_clipboard(text.replace(crate::signals::NAME_SIGN, crate::APP_NAME));
+        self.set_clipboard(text);
         true
     }
 
@@ -1055,7 +1056,7 @@ impl App {
         let home = std::env::home_dir().unwrap_or_default();
         let folder = Some(home.join("Downloads")).filter(|folder| folder.is_dir()).unwrap_or(home);
         let path = folder.join(format!("Terminal {}.txt", platform::now().stamp));
-        match std::fs::write(&path, text.replace(crate::signals::NAME_SIGN, crate::APP_NAME).trim_end()) {
+        match std::fs::write(&path, text.trim_end()) {
             Ok(()) => self.say(&format!("Saved as {}", path.display()), 7.0),
             Err(error) => self.say(&format!("The output wasn't saved: {error}"), 7.0),
         }
@@ -1085,15 +1086,11 @@ impl App {
             let pane = self.panes.get_mut(&id).expect("every leaf has a pane");
             let session = pane.session.get_or_insert_with(|| {
                 let size = view::fit(ui, text, &self.config);
-                Session::start(
-                    ui.ctx().clone(),
-                    size,
-                    &pane.profile,
-                    pane.folder.clone(),
-                    &self.config,
-                    self.config.greeting && single,
-                )
-                .map_err(|error| format!("{} didn't start: {error}", pane.profile.name))
+                let name = self.config.greeting && single;
+                let greeting =
+                    if name { greeting::lines(&pane.profile, &self.theme, size.num_cols as usize) } else { Vec::new() };
+                Session::start(ui.ctx().clone(), size, &pane.profile, pane.folder.clone(), &self.config, greeting)
+                    .map_err(|error| format!("{} didn't start: {error}", pane.profile.name))
             });
             let session = match session {
                 Ok(session) => session,
@@ -1183,7 +1180,7 @@ impl App {
 
 impl eframe::App for App {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        if self.config.glass > 0.0 { [0.0; 4] } else { self.theme.background.to_normalized_gamma_f32() }
+        if self.config.glass > 0.0 { [0.0; 4] } else { self.theme.glass().to_normalized_gamma_f32() }
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {

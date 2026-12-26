@@ -101,7 +101,7 @@ impl Kit<'_> {
             wet: 0.0,
             time: room.time,
         };
-        let deep = if t.light { t.background } else { mix(t.background, Color32::BLACK, 0.25) };
+        let deep = if t.light { t.background } else { mix(t.background, Color32::BLACK, 0.6) };
         let (slab, shadow) = match sort {
             // Holds text over text, so it needs more frost and more tint.
             Sort::Sheet => (

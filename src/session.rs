@@ -26,6 +26,7 @@ use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle};
 use eframe::egui;
 
 use crate::config::{Config, Cursor};
+use crate::greeting::Line;
 use crate::profiles::{Kind, Profile};
 use crate::signals::{Scanner, Signal, Tap, hook};
 use crate::theme;
@@ -70,8 +71,9 @@ pub struct Session {
     pub started: Instant,
     /// The shell prints marks, so we know when commands start and end.
     pub hooked: bool,
-    /// Has the name at the top.
-    pub greets: bool,
+    /// The name at the top. It shows while the shell loads, and then the shell
+    /// prints it.
+    pub greeting: Vec<Line>,
     /// When the first prompt came. Until then the shell is loading.
     pub ready: Option<Instant>,
     typed_command: String,
@@ -102,7 +104,7 @@ impl Session {
         profile: &Profile,
         folder: Option<String>,
         config: &Config,
-        greet: bool,
+        greeting: Vec<Line>,
     ) -> io::Result<Self> {
         let shared_size = Arc::new(Mutex::new(size));
         let (to_window, events) = mpsc::channel();
@@ -127,7 +129,7 @@ impl Session {
         }
         let hooked = config.shell_integration;
         if hooked {
-            hook(profile, &mut args, &mut env, greet);
+            hook(profile, &mut args, &mut env, &greeting);
         }
         let start =
             folder.map(PathBuf::from).or_else(|| profile.folder.clone()).filter(|path| path.is_dir()).or_else(std::env::home_dir);
@@ -156,7 +158,7 @@ impl Session {
             progress: None,
             started: Instant::now(),
             hooked,
-            greets: greet,
+            greeting,
             // The others don't tell.
             ready: (!hooked || matches!(profile.kind, Kind::Ssh | Kind::Other)).then(Instant::now),
             typed_command: String::new(),

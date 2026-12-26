@@ -110,9 +110,21 @@ impl App {
         // The body of the glass, in the shell's own colour. What is missing from
         // it is filled in by Windows with your blurred desktop.
         let t = &self.theme;
-        let through = config.glass / 100.0 * if t.light { 0.38 } else { 0.75 };
-        let plain = mix(t.background, Color32::BLACK, if kind != Backdrop::Plain || t.light { 0.0 } else { 0.2 });
-        pen.fill(scene, 0.0, fade(plain, 1.0 - through));
+        let through = config.glass / 100.0 * if t.light { 0.38 } else { 0.5 };
+        // Clearer towards the top and the bottom edge, and calmest where the text is.
+        let mut body = egui::Mesh::default();
+        for (part, clear) in [(0.0, 1.3), (0.22, 0.85), (0.7, 0.85), (1.0, 1.15)] {
+            let y = scene.top() + scene.height() * part;
+            let color = fade(t.glass(), 1.0 - (through * clear).min(1.0));
+            for x in [scene.left(), scene.right()] {
+                body.colored_vertex(pos2(x, y), color);
+            }
+        }
+        for i in [0, 2, 4] {
+            body.add_triangle(i, i + 1, i + 2);
+            body.add_triangle(i + 1, i + 2, i + 3);
+        }
+        pen.painter.add(egui::Shape::mesh(body));
         if let Some((texture, whole)) = self.scenery.sharp(scene, layout.px, kind, config.pixelate_picture) {
             self.paint_scene(ui, layout, texture, whole);
         }

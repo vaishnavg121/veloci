@@ -78,7 +78,7 @@ Each command that works adds a floor to the town.
 - Output mixes text with **escape sequences**, such as `ESC[31m` for "red from here on". The `alacritty_terminal` library turns them into a grid.
 - **Shell integration** is how Milo knows things. Veloci wraps the shell's prompt so that it also prints invisible marks: a command started, or it ended with this exit code. `signals.rs` picks them out of the output.
 - The **background** has no sky of its own: it is see-through, so the glass and your desktop show, and only the ground is solid. Settings > Look > Strength sets how much there is.
-- The **name** at the top of a new tab is one invisible sign that the shell prints. `view.rs` draws the name wherever it finds that sign, so it scrolls away with the text.
+- The **name** at the top of a new tab is ordinary text, made in `src/greeting.rs`. Veloci puts it into an environment variable, a named piece of text that a program hands to the ones it starts, and the shell prints it. So it scrolls away as you work.
 - The **window** is see-through, and Windows 11 frosts your desktop behind it (acrylic). Settings > Look > Glass sets how much.
 - **Panels** are real glass: `src/ui/glass.rs` holds a shader, a small program for the graphics card. It copies what is on screen behind a panel, blurs it, bends it along the rounded edge and lets the edge shine towards your mouse. Clicks send ripples through it, a band of light sweeps over it when a longer command worked, and raindrops sit on it after one failed.
 - The **pills** at the bottom show your folder, your git branch and how the last command went. Click the first two to copy them.
@@ -86,6 +86,7 @@ Each command that works adds a floor to the town.
 | File | Job |
 | --- | --- |
 | `src/ui/glass.rs` | Every kind of glass (`Sort`), and the shader. |
+| `src/greeting.rs` | The name and the facts at the top of a new tab. |
 | `assets/tools/icons.py` | Picks the icons out of Material Symbols. Add a line there for a new one. |
 | `src/theme.rs` | Every colour. Copy a scheme in `SCHEMES` to make your own. |
 | `src/milo/sprite.rs` | Milo as letters, one for each pixel. |

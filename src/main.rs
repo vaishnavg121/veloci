@@ -17,6 +17,7 @@ mod app;
 mod boxdraw;
 mod config;
 mod fonts;
+mod greeting;
 mod input;
 mod milo;
 mod panes;
