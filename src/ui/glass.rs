@@ -10,7 +10,7 @@
 //! 3. A thin line at the edge shines where it faces the light, and the light
 //!    follows the mouse.
 //! 4. A click sends a ripple through it, a band of light sweeps over it when
-//!    something goes well, and raindrops sit on it after a command failed.
+//!    something goes well.
 //!
 //! On a computer that can't run the shader, panels fall back to a plain tint.
 
@@ -62,9 +62,6 @@ pub struct Room {
     pub sweep: Option<f32>,
     /// The same, for the panel that is just opening.
     pub opening: Option<f32>,
-    /// Raindrops, from 0 (dry) to 1.
-    pub wet: f32,
-    pub time: f32,
     /// No movement.
     pub still: bool,
 }
@@ -98,8 +95,6 @@ impl Kit<'_> {
             light: room.light,
             ripples: room.ripples.clone(),
             sweep: room.sweep,
-            wet: 0.0,
-            time: room.time,
         };
         let deep = if t.light { t.background } else { mix(t.background, Color32::BLACK, 0.6) };
         let (slab, shadow) = match sort {
@@ -117,7 +112,7 @@ impl Kit<'_> {
                 0.42,
             ),
             Sort::Bar => (Slab { tint: deep, cover: if t.light { 0.4 } else { 0.3 }, ..base }, 0.22),
-            Sort::Bubble => (Slab { tint: deep, cover: 0.55, blur: 14.0, bevel: 8.0, bend: 8.0, wet: room.wet, ..base }, 0.25),
+            Sort::Bubble => (Slab { tint: deep, cover: 0.55, blur: 14.0, bevel: 8.0, bend: 8.0, ..base }, 0.25),
             Sort::Lens => (Slab { tint: t.text, cover: 0.09, blur: 0.0, bend: 0.0, gleam: 0.7, ..base }, 0.0),
             Sort::Card => (Slab { tint: t.text, cover: 0.045, blur: 0.0, bend: 0.0, gleam: 0.45, sweep: None, ..base }, 0.0),
             Sort::Gel(color, cover) => (Slab { tint: color, cover, blur: 0.0, bend: 0.0, gleam: 0.8, sweep: None, ..base }, 0.0),
@@ -221,8 +216,6 @@ pub struct Slab {
     pub light: Pos2,
     pub ripples: Vec<(Pos2, f32)>,
     pub sweep: Option<f32>,
-    pub wet: f32,
-    pub time: f32,
 }
 
 /// The shader, once it is ready, and one texture for each panel.
@@ -391,8 +384,6 @@ impl Renderer {
             gl.uniform_3_f32_slice(place("u_ripples").as_ref(), &ripples);
             // Out of sight when there is none.
             one("u_sweep", slab.sweep.map_or(-9.0, |part| part * 1.6 - 0.3));
-            one("u_wet", slab.wet);
-            one("u_time", slab.time);
             four("u_tint", slab.tint, slab.cover);
             four("u_shine", slab.shine, slab.gleam);
 
@@ -439,8 +430,6 @@ uniform vec4 u_tint;
 uniform vec4 u_shine;
 uniform vec3 u_ripples[3];
 uniform float u_sweep;
-uniform float u_wet;
-uniform float u_time;
 in vec2 v_at;
 out vec4 color;
 
@@ -464,35 +453,6 @@ vec4 behind(vec2 at, float blur) {
     return sum / 20.0;
 }
 
-vec3 chance(vec2 cell) {
-    vec3 p = fract(vec3(cell.xyx) * vec3(0.1031, 0.1030, 0.0973));
-    p += dot(p, p.yxz + 33.33);
-    return fract((p.xxy + p.yzz) * p.zyx);
-}
-
-// Raindrops: how far each pixel's view moves, and how much light it gets.
-vec3 rain(vec2 at) {
-    vec3 sum = vec3(0.0);
-    for (int i = 0; i < 2; i++) {
-        float wide = (i == 0 ? 15.0 : 8.0) * u_scale;
-        vec2 cell = floor(at / wide);
-        vec3 luck = chance(cell + float(i) * 71.0);
-        // Each drop grows, stays a while and dries up.
-        float life = fract(u_time * (0.05 + 0.05 * luck.z) + luck.x * 7.0);
-        float size = wide * (0.16 + 0.3 * luck.y) * smoothstep(0.0, 0.12, life) * (1.0 - smoothstep(0.7, 1.0, life));
-        size *= step(luck.z, 0.42) * u_wet;
-        vec2 way = at - (cell + 0.5 + (luck.xy - 0.5) * 0.25) * wide;
-        float near = length(way) / max(size, 0.001);
-        if (size > 0.6 && near < 1.0) {
-            // A drop shows what is behind it upside down.
-            sum.xy -= way * near * 2.6;
-            float lit = dot(way / size, normalize(vec2(-0.5, 0.86)));
-            sum.z += 0.3 * smoothstep(0.35, 0.8, lit) + 0.16 * smoothstep(0.45, 1.0, -lit) - 0.05;
-        }
-    }
-    return sum;
-}
-
 void main() {
     float edge = depth(v_at);
     float deep = max(edge, 0.0);
@@ -513,11 +473,6 @@ void main() {
         float high = exp(-wave * wave) * (1.0 - ripple.z) * (1.0 - ripple.z);
         bent += way / max(far, 1.0) * high * sin(wave * 3.0) * 9.0 * u_scale;
         extra += high * 0.09;
-    }
-    if (u_wet > 0.01) {
-        vec3 drops = rain(v_at);
-        bent += drops.xy;
-        extra += drops.z * 0.7;
     }
     vec4 seen = behind(v_at + bent, u_blur * (1.0 - 0.5 * slope));
 

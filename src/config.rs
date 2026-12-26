@@ -11,11 +11,11 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 /// Declares a setting that is one of a few choices, with the words shown for each.
 /// The first choice is the default.
 macro_rules! choices {
-    ($(#[$meta:meta])* $name:ident { $first:ident = $first_words:literal $(, $(#[$note:meta])* $choice:ident = $words:literal)* $(,)? }) => {
+    ($(#[$meta:meta])* $name:ident { $(#[$first_note:meta])* $first:ident = $first_words:literal $(, $(#[$note:meta])* $choice:ident = $words:literal)* $(,)? }) => {
         $(#[$meta])*
         #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
         #[serde(rename_all = "kebab-case")]
-        pub enum $name { #[default] $first $(, $(#[$note])* $choice)* }
+        pub enum $name { $(#[$first_note])* #[default] $first $(, $(#[$note])* $choice)* }
 
         impl $name {
             pub const ALL: &'static [(Self, &'static str)] = &[(Self::$first, $first_words) $(, (Self::$choice, $words))*];
@@ -25,7 +25,7 @@ macro_rules! choices {
 
 choices! {
     /// What is behind the text.
-    Backdrop { Landscape = "Pixel world", Picture = "A picture", #[serde(alias = "desktop")] Plain = "Nothing" }
+    Backdrop { #[serde(alias = "landscape")] Sky = "Night sky", Picture = "A picture", #[serde(alias = "desktop")] Plain = "Nothing" }
 }
 choices! { Cursor { Block = "Block", Bar = "Bar", Underline = "Underline" } }
 choices! { Bell { Flash = "Flash", Taskbar = "Taskbar", Off = "Off" } }
@@ -108,7 +108,7 @@ impl Default for Config {
             hidden_profiles: Vec::new(),
             scheme: "Milo".into(),
             background: true,
-            backdrop: Backdrop::Landscape,
+            backdrop: Backdrop::Sky,
             picture: String::new(),
             pixelate_picture: true,
             colors_from_picture: true,
@@ -150,7 +150,7 @@ impl Config {
         self.design = DESIGN;
         // "Nothing" used to be a choice of its own.
         if self.backdrop == Backdrop::Plain {
-            (self.background, self.backdrop) = (false, Backdrop::Landscape);
+            (self.background, self.backdrop) = (false, Backdrop::Sky);
         }
         self.glass = self.glass.clamp(0.0, 100.0);
         self.scenery = self.scenery.clamp(0.0, 100.0);

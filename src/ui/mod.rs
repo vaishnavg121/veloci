@@ -1,7 +1,7 @@
 //! The interface around the terminal.
 //!
 //! - `kit` draws shapes, icons and controls.
-//! - `backdrop` is the landscape or picture behind the glass.
+//! - `sky` is the night sky behind the text, and `backdrop` your own picture.
 //! - `icons` has the pictures for `kit`, made by `assets/tools/icons.py`.
 //! - `glass` bends and blurs what is behind a panel.
 //! - `window` is the bar, the frame, the window buttons and Milo's stage.
@@ -15,6 +15,7 @@ pub mod icons;
 pub mod kit;
 pub mod launcher;
 pub mod settings;
+pub mod sky;
 pub mod window;
 
 use eframe::egui::{FontId, Frame, Id, Margin, Rect, Response, TextEdit, Ui};

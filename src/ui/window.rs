@@ -13,14 +13,14 @@ use eframe::egui::{
     ViewportCommand, pos2, vec2,
 };
 
-use super::backdrop::{GROUND, World};
 use super::glass::{RIPPLE, Room, SWEEP, Sort};
 use super::icons;
 use super::kit::{Kit, Pen, Tip, art_pixel, heading, tip};
+use super::sky::{METEOR, Sky, glow};
 use crate::actions::Action;
 use crate::app::{App, Overlay, Pane, duration_words};
 use crate::config::{Backdrop, MiloSize, Motion};
-use crate::milo::mood::{Act, Lasting, Short};
+use crate::milo::mood::{Act, Lasting, Short, random};
 use crate::milo::sprite::{self, HEIGHT, Move, WIDTH, pose};
 use crate::milo::walk::{Gait, Whim};
 use crate::panes::PaneId;
@@ -31,6 +31,8 @@ use crate::{platform, view};
 const TOP: f32 = 60.0;
 /// Corner size of panels.
 pub const ROUND: f32 = 14.0;
+/// Rows of art pixels under Milo's feet.
+const GROUND: i32 = 5;
 /// How close to the window's edge counts as grabbing it to resize.
 const GRIP: f32 = 5.0;
 /// The widest and the narrowest a tab gets.
@@ -51,7 +53,7 @@ pub struct Layout {
     pub gap: f32,
     /// Where Milo walks. Empty when he is hidden.
     pub stage: Rect,
-    /// An art pixel of the landscape and of Milo.
+    /// An art pixel of Milo.
     pub px: f32,
 }
 
@@ -77,34 +79,10 @@ impl App {
         self.scene =
             ui.ctx().animate_bool_with_time(Id::unique("background"), self.config.background, if still { 0.0 } else { 0.4 });
         let kind = self.behind();
-        let around = self.around();
-        let asleep = self.milo.asleep(self.now);
-        let world = World {
-            built: self.built,
-            building: matches!(around, Lasting::Building),
-            testing: matches!(around, Lasting::Testing),
-            rain: self.rain,
-            night: asleep,
-        };
-        let pace = match self.config.motion {
-            Motion::Off => u128::MAX,
-            Motion::Calm => 880,
-            Motion::Full if asleep => 880,
-            Motion::Full => 220,
-        };
-        let beat = ((self.now - self.started).as_millis() / pace) as i32;
+        if kind == Backdrop::Picture {
+            self.scenery.update(ui.ctx(), scene.size(), layout.px, &self.config.picture, self.config.pixelate_picture);
+        }
         let config = &self.config;
-        self.scenery.update(
-            ui.ctx(),
-            scene.size(),
-            layout.px,
-            kind,
-            &config.picture,
-            config.pixelate_picture,
-            world,
-            &self.theme,
-            beat,
-        );
 
         let pen = Pen::new(ui);
         // The body of the glass, in the shell's own colour. What is missing from
@@ -127,40 +105,41 @@ impl App {
         pen.painter.add(egui::Shape::mesh(body));
         if let Some((texture, whole)) = self.scenery.sharp(scene, layout.px, kind, config.pixelate_picture) {
             self.paint_scene(ui, layout, texture, whole);
-        }
-        let drawn = kind == Backdrop::Landscape || kind == Backdrop::Picture && self.scenery.problem().is_some();
-        let bare = if drawn { 1.0 - self.scene } else { 1.0 };
-        if bare > 0.0 && layout.stage.height() > 0.0 {
-            // Something to stand on.
-            let ground = layout.stage.bottom() - GROUND as f32 * layout.px;
-            let line = |from: f32, rows: f32, color| {
-                let top = ground + from * layout.px;
-                pen.painter.rect_filled(
-                    Rect::from_min_max(pos2(scene.left(), top), pos2(scene.right(), top + rows * layout.px)),
-                    0,
-                    fade(color, bare),
-                );
-            };
-            let body = self.theme.milo.body;
-            line(0.0, 2.0, mix(self.theme.background, body, 0.46));
-            line(2.0, 1.0, mix(self.theme.background, body, 0.58));
-            line(3.0, GROUND as f32 - 3.0, mix(self.theme.background, body, 0.33));
+        } else if kind != Backdrop::Plain {
+            self.paint_sky(ui, scene);
         }
     }
 
-    /// Lays the scenery over the glass, faint enough to stay behind the text.
-    /// Towards the ground, where Milo lives and no text comes, it gets stronger.
+    fn paint_sky(&mut self, ui: &Ui, scene: Rect) {
+        let moving = self.config.motion != Motion::Off;
+        let since = |at: Instant| (self.now - at).as_secs_f32() / METEOR;
+        self.meteor = self.meteor.filter(|(at, _)| since(*at) < 1.0 && moving);
+        if moving && self.now >= self.next_meteor && ui.input(|input| input.focused) {
+            let luck = random() as u32;
+            self.meteor = Some((self.now, luck >> 8));
+            self.next_meteor = self.now + Duration::from_secs(20 + luck as u64 % 40);
+        }
+        if self.meteor.is_some() {
+            ui.ctx().request_repaint();
+        }
+        let shift = if moving { (self.light - scene.center()) * -0.012 } else { vec2(0.0, 0.0) };
+        Sky {
+            theme: &self.theme,
+            on: (self.config.scenery / 100.0 * 2.6).min(1.0) * self.scene,
+            time: if moving { (self.now - self.started).as_secs_f32() } else { 0.0 },
+            shift: shift.clamp(vec2(-14.0, -14.0), vec2(14.0, 14.0)),
+            meteor: self.meteor.map(|(at, way)| (since(at), way)),
+        }
+        .paint(ui.painter(), scene);
+    }
+
+    /// Lays your picture over the glass, faint enough to stay behind the text.
+    /// Towards the bottom, where Milo lives and no text comes, it gets stronger.
     fn paint_scene(&self, ui: &Ui, layout: &Layout, texture: egui::TextureId, whole: Rect) {
         let shown = self.config.scenery / 100.0 * self.scene;
         let color = |shown: f32| Color32::from_white_alpha((shown.min(1.0) * 255.0) as u8);
         let window = layout.window;
-        // The landscape is see-through where there is nothing. A picture isn't,
-        // so it has to stay fainter behind the text.
-        let (top, ground) = match self.behind() {
-            Backdrop::Picture => (color(shown * 0.6), color((shown * 1.5).min(0.92))),
-            _ => (color(shown * 1.2), color((shown * 3.2).min(0.96))),
-        };
-        let behind_text = top;
+        let (behind_text, ground) = (color(shown * 0.6), color((shown * 1.5).min(0.92)));
         let turn = if layout.stage.height() > 0.0 { layout.stage.top() - 110.0 } else { window.bottom() };
         let mut mesh = egui::Mesh::with_texture(texture);
         let lines =
@@ -195,7 +174,7 @@ impl App {
         }
     }
 
-    /// Tells all glass in this frame about the light, the ripples and the rain.
+    /// Tells all glass in this frame about the light and the ripples.
     pub fn prepare_glass(&mut self, ui: &Ui, layout: &Layout) {
         self.move_light(ui, layout);
         let still = self.config.motion == Motion::Off;
@@ -214,8 +193,6 @@ impl App {
             opening: (self.overlay.is_some() && !still)
                 .then(|| since(self.opened) / SWEEP)
                 .filter(|part| *part < 1.0 && !self.closing),
-            wet: ui.ctx().animate_bool_with_time(Id::unique("rain"), self.rain, if still { 0.0 } else { 1.5 }),
-            time: if still { 5.0 } else { (self.now - self.started).as_secs_f32() },
             still,
         };
         if !room.ripples.is_empty() || room.sweep.is_some() || room.opening.is_some() {
@@ -666,10 +643,25 @@ impl App {
         // Most acts have things in his hands or signs that only work one way.
         let turns = matches!(act.0, Move::Idle | Move::Walk | Move::Run | Move::Jump | Move::Yay);
         let flip = turns && self.walk.leftwards;
-        // A shadow on the ground, smaller while he is in the air.
-        let wide = size.x * 0.5 * (1.0 - lift / 90.0).max(0.3);
-        let under = Rect::from_center_size(pos2(corner.x + size.x * 0.47, ground + 1.5 * layout.px), vec2(wide, layout.px));
-        ui.painter().rect_filled(under, 2.0, fade(Color32::BLACK, 0.28));
+        // He stands on a thin line of light. It is there without the sky, too, and
+        // brighter where he is.
+        let feet = pos2(corner.x + size.x * 0.47, ground);
+        let ink = mix(self.theme.text, self.theme.accent, 0.5);
+        let close = 1.0 - (lift / 70.0).min(0.75);
+        let mut line = egui::Mesh::default();
+        let reach = 150.0;
+        let ends = [stage.left(), feet.x - reach, feet.x, feet.x + reach, stage.right()];
+        for (x, bright) in ends.into_iter().zip([0.05, 0.13, 0.25 + 0.6 * close, 0.13, 0.05]) {
+            for y in [ground, ground + 1.0_f32.max(1.0 / scale)] {
+                line.colored_vertex(pos2(x.clamp(stage.left(), stage.right()), y), fade(ink, bright));
+            }
+        }
+        for i in [0, 2, 4, 6] {
+            line.add_triangle(i, i + 1, i + 2);
+            line.add_triangle(i + 1, i + 2, i + 3);
+        }
+        ui.painter().add(egui::Shape::mesh(line));
+        glow(ui.painter(), feet + vec2(0.0, 2.0), vec2(size.x * 0.9, 11.0), fade(self.theme.accent, 0.3 * close));
         // He may jump out of the stage, in front of the panes.
         dinosaur(ui.painter(), corner, layout.px, act, frame, flip, &self.theme);
 

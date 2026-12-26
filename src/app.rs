@@ -135,10 +135,9 @@ pub struct App {
     pub bubble: Option<(String, Instant)>,
     pub stats: Stats,
     pub recent: VecDeque<Finished>,
-    /// Commands that worked. The town in the landscape grows with them.
-    pub built: usize,
-    /// The last command failed, so it rains.
-    pub rain: bool,
+    /// A shooting star: when it started, and which way it takes.
+    pub meteor: Option<(Instant, u32)>,
+    pub next_meteor: Instant,
     erased: usize,
     pub flash: Option<Instant>,
 
@@ -206,8 +205,8 @@ impl App {
             bubble: None,
             stats: Stats::default(),
             recent: VecDeque::new(),
-            built: 0,
-            rain: false,
+            meteor: None,
+            next_meteor: now + Duration::from_secs(8),
             erased: 0,
             flash: None,
             scenery: Scenery::default(),
@@ -587,10 +586,9 @@ impl App {
             }
         } else if worked {
             self.stats.worked += 1;
-            self.built += 1;
-            self.rain = false;
             if done.took > Duration::from_secs(2) {
                 self.sweep = Some(self.now);
+                self.next_meteor = self.now;
                 self.walk.leap(3);
                 self.milo.react(Short::Done, self.now);
                 if here {
@@ -599,7 +597,6 @@ impl App {
             }
         } else {
             self.stats.failed += 1;
-            self.rain = true;
             self.milo.react(Short::Failed, self.now);
             if here {
                 let code =

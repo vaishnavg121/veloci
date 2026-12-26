@@ -1,33 +1,12 @@
-//! What is behind the text: Milo's pixel landscape or your own picture, drawn
-//! small and blown up into art pixels, plus a blurred copy for glass panels.
-//!
-//! The landscape comes from Milo's `Landscape.tsx`. Here it tells how the
-//! terminal is doing: commands that work build a town, a failure brings rain.
+//! Your own picture behind the text: as it is, or turned into art pixels. There
+//! is also a blurred copy, for panels on computers that can't draw real glass.
 
 use std::path::Path;
 
 use eframe::egui::{Color32, ColorImage, Context, Rect, TextureHandle, TextureId, TextureOptions, Vec2};
 
 use crate::config::Backdrop;
-use crate::theme::{Theme, hex, hue_of, mix};
-
-/// How the world looks right now.
-#[derive(Clone, PartialEq)]
-pub struct World {
-    /// Commands that worked. Each one adds a floor to the town.
-    pub built: usize,
-    /// Something is being built, so there's a crane.
-    pub building: bool,
-    pub testing: bool,
-    pub rain: bool,
-    /// Milo is asleep: more stars, and the fire is out.
-    pub night: bool,
-}
-
-/// Rows of ground under Milo's feet.
-pub const GROUND: i32 = 5;
-const FLOORS: usize = 3;
-const FLOOR: i32 = 6;
+use crate::theme::hue_of;
 
 struct Canvas {
     size: [usize; 2],
@@ -35,34 +14,6 @@ struct Canvas {
 }
 
 impl Canvas {
-    fn new(size: [usize; 2]) -> Self {
-        Self { size, pixels: vec![Color32::TRANSPARENT; size[0] * size[1]] }
-    }
-
-    fn fill(&mut self, color: Color32, x: i32, y: i32, w: i32, h: i32) {
-        self.blend(color, 1.0, x, y, w, h);
-    }
-
-    fn blend(&mut self, color: Color32, alpha: f32, x: i32, y: i32, w: i32, h: i32) {
-        let [width, height] = self.size.map(|v| v as i32);
-        for row in y.max(0)..(y + h).min(height) {
-            for column in x.max(0)..(x + w).min(width) {
-                let pixel = &mut self.pixels[(row * width + column) as usize];
-                *pixel = if alpha >= 1.0 { color } else { over(*pixel, color, alpha) };
-            }
-        }
-    }
-
-    /// The same picture on a plain colour, for where it is see-through.
-    fn on(&self, color: Color32) -> Self {
-        let solid = |pixel: &Color32| {
-            let left = 1.0 - pixel.a() as f32 / 255.0;
-            let mixed = |top: u8, under: u8| (top as f32 + under as f32 * left).round().min(255.0) as u8;
-            Color32::from_rgb(mixed(pixel.r(), color.r()), mixed(pixel.g(), color.g()), mixed(pixel.b(), color.b()))
-        };
-        Self { size: self.size, pixels: self.pixels.iter().map(solid).collect() }
-    }
-
     /// Averages each pixel with its neighbours, twice. That is close to the
     /// smooth blur of frosted glass, and cheap at this size.
     fn blurred(&self, reach: usize) -> Vec<Color32> {
@@ -88,187 +39,6 @@ impl Canvas {
             pass(&to, &mut from, width, height, width, 1);
         }
         from.iter().map(|[r, g, b]| Color32::from_rgb(*r as u8, *g as u8, *b as u8)).collect()
-    }
-}
-
-/// `color` over a pixel that may be see-through itself.
-fn over(under: Color32, color: Color32, alpha: f32) -> Color32 {
-    let [r, g, b, a] = under.to_array();
-    let mixed = |top: u8, under: u8| (top as f32 * alpha + under as f32 * (1.0 - alpha)).round() as u8;
-    Color32::from_rgba_premultiplied(mixed(color.r(), r), mixed(color.g(), g), mixed(color.b(), b), mixed(255, a))
-}
-
-/// The same scattered number for the same `i`, from 0 to `n`.
-fn strewn(i: i32, n: i32) -> i32 {
-    let v = (i as f32 * 127.1 + 3.7).sin() * 43_758.547;
-    ((v - v.floor()) * n.max(1) as f32) as i32
-}
-
-fn landscape(c: &mut Canvas, world: &World, theme: &Theme, beat: i32) {
-    let [w, h] = c.size.map(|v| v as i32);
-    let ground = h - GROUND;
-    let day = theme.light;
-    let body = theme.milo.body;
-    let base = |percent: f32| mix(theme.background, body, percent / 100.0);
-    let (far, middle, near) = if day { (11.0, 19.0, 32.0) } else { (9.0, 18.0, 33.0) };
-    let (far, middle, near) = (base(far), base(middle), base(near));
-    let grass = base(if day { 40.0 } else { 46.0 });
-    let edge = base(58.0);
-    let gold = hex(0xf0bd4a);
-
-    // No sky: that is the glass itself, and your desktop behind it. Only a few
-    // stars, more of them while Milo sleeps.
-    let stars = match () {
-        _ if day || world.rain => 0,
-        _ if world.night => 70,
-        _ => 26,
-    };
-    for i in 0..stars {
-        // Each star goes out for a moment now and then.
-        if (beat + i * 7) % 60 > 4 {
-            let y = strewn(i + 500, ground);
-            c.blend(theme.muted, 0.12 + 0.3 * y as f32 / ground.max(1) as f32, strewn(i, w), y, 1, 1);
-        }
-    }
-    // Hills like mist: they come out of the glass and get denser downwards.
-    for x in 0..w {
-        let wave = |length: f32, shift: f32, tall: f32| ((x as f32 / length + shift).sin() * tall) as i32;
-        for (color, top, dense) in
-            [(far, ground - 40 - wave(29.0, 0.0, 7.0), 0.5), (middle, ground - 22 - wave(37.0, 2.0, 5.0), 0.8)]
-        {
-            for y in top.max(0)..ground {
-                let part = (y - top + 2) as f32 / (ground - top + 2) as f32;
-                c.blend(color, dense * part, x, y, 1, 1);
-            }
-        }
-    }
-    for i in 0..w / 26 + 1 {
-        let x = i * 26 + 1 + strewn(i + 90, 8);
-        let tall = 11 + (i * 7) % 8;
-        for r in 0..tall {
-            let wide = 1 + 2 * (((r % 6) as f32 + r as f32 / 3.0) / 1.6) as i32;
-            c.fill(near, x - wide / 2, ground - 4 - tall + r, wide, 1);
-        }
-        c.fill(hex(0x8d6244), x - 1, ground - 4, 2, 4);
-    }
-    town(c, world, theme, ground, beat);
-    if world.testing {
-        lab(c, 12, ground, beat);
-    } else if !world.rain {
-        camp(c, 12, ground, beat, !world.night);
-    }
-
-    for i in 0..w / 23 + 1 {
-        let flower = [theme.milo.spikes, gold, hex(0xf2a48f)][i as usize % 3];
-        c.fill(flower, i * 23 + 6, ground - 2, 2, 2);
-    }
-    c.fill(grass, 0, ground, w, 2);
-    c.fill(edge, 0, ground + 2, w, 1);
-    c.fill(near, 0, ground + 3, w, h);
-    for i in 0..w / 5 {
-        c.fill(grass, strewn(i, w), ground + 3 + strewn(i + 300, GROUND - 3), 2, 1);
-    }
-    if world.rain {
-        let drop = if day { hex(0x8fb4cf) } else { hex(0x58758a) };
-        // Only down here, and fainter further up, so that none falls on the text.
-        let from = (ground - 78).max(0);
-        for i in 0..w / 4 {
-            let y = (strewn(i + 700, 78) + beat * (4 + i % 3)) % 78;
-            c.blend(drop, 0.65 * y as f32 / 78.0, (strewn(i + 40, w) + beat) % w, from + y, 1, 3);
-        }
-    }
-}
-
-/// One floor for each command that worked, three to a house.
-fn town(c: &mut Canvas, world: &World, theme: &Theme, ground: i32, beat: i32) {
-    let day = theme.light;
-    let (wall, wall2) = if day { (hex(0xead9bd), hex(0xdcc7a5)) } else { (hex(0x8a7a63), hex(0x7a6b56)) };
-    let dim = if day { hex(0xa9b7bd) } else { hex(0x3b4a4d) };
-    let wood = hex(0xa5764c);
-    let room = ((c.size[0] as i32 - 60) / 36).max(1) as usize;
-    let houses = (world.built / FLOORS + 1).min(room);
-    // When the street is full, the oldest houses move out of view.
-    let first = (world.built / FLOORS + 1).saturating_sub(room);
-    for slot in 0..houses {
-        let number = first + slot;
-        let x = 60 + slot as i32 * 36;
-        let floors = world.built.saturating_sub(number * FLOORS).min(FLOORS);
-        for i in 0..floors as i32 {
-            let y = ground - (i + 1) * FLOOR;
-            c.fill(if i % 2 == 1 { wall } else { wall2 }, x, y, 24, FLOOR);
-            for k in 0..3 {
-                let on = (i * 3 + k + number as i32 * 5 + (beat >> 5)) % 5 < 3;
-                c.fill(if on { hex(0xf6cf6a) } else { dim }, x + 3 + k * 7, y + 2, 4, 3);
-            }
-        }
-        if floors > 0 {
-            c.fill(hex(0x7b5236), x + 10, ground - 5, 4, 5);
-        }
-        let top = ground - floors as i32 * FLOOR;
-        if floors == FLOORS {
-            let roof = [hex(0xc9605a), hex(0x79b7df), hex(0x9a7be0), hex(0x6fbf8b)][number % 4];
-            for r in 0..6 {
-                c.fill(mix(roof, theme.background, if day { 0.0 } else { 0.2 }), x - 2 + r * 2, top - 1 - r, 28 - r * 4, 1);
-            }
-        } else if world.building && slot + 1 == houses {
-            // A crane puts the next floor on.
-            let rows = 1 + (beat / 4) % FLOOR;
-            c.fill(wall2, x, top - rows, 24, rows);
-            c.fill(wood, x - 2, top - FLOOR, 28, 1);
-            let high = ground - FLOORS as i32 * FLOOR - 12;
-            c.fill(hex(0xe0a83c), x + 29, high, 2, ground - high);
-            c.fill(hex(0xe0a83c), x + 4, high, 32, 2);
-            let drop = 4 + (beat >> 1) % 8;
-            c.fill(theme.muted, x + 12, high + 2, 1, drop);
-            c.fill(hex(0xc9605a), x + 10, high + 2 + drop, 5, 3);
-        }
-    }
-}
-
-/// A soft round light, as rows of pixels.
-fn disc(c: &mut Canvas, color: Color32, alpha: f32, x: i32, y: i32, reach: i32) {
-    for row in -reach..=reach {
-        let half = ((reach * reach - row * row) as f32).sqrt() as i32;
-        c.blend(color, alpha, x - half, y + row, 2 * half + 1, 1);
-    }
-}
-
-/// Two logs to sit on, and a fire between them.
-fn camp(c: &mut Canvas, x: i32, ground: i32, beat: i32, burning: bool) {
-    let f = (beat % 6) >> 1;
-    for (log, end) in [(x, x), (x + 28, x + 35)] {
-        c.fill(hex(0x7b5236), log, ground - 4, 9, 4);
-        c.fill(hex(0xa5764c), end, ground - 4, 2, 4);
-    }
-    c.fill(hex(0x8d6244), x + 13, ground - 2, 11, 2);
-    if !burning {
-        return;
-    }
-    let gold = hex(0xf0bd4a);
-    for (reach, alpha) in [(17 + f, 0.07), (12 + f, 0.09), (8 + f, 0.12)] {
-        disc(c, gold, alpha, x + 18, ground - 6, reach);
-    }
-    c.fill(hex(0xe0635c), x + 14, ground - 7 - f, 9, 5 + f);
-    c.fill(gold, x + 15 + f % 2, ground - 10 + f, 6, 7 - f);
-    c.fill(hex(0xf6e3a1), x + 17, ground - 5, 3, 3);
-    for i in 0..3 {
-        c.fill(gold, x + 14 + (i * 5 + beat) % 9, ground - 14 - (beat + i * 6) % 16, 1, 1);
-    }
-}
-
-/// A bench with bubbling flasks.
-fn lab(c: &mut Canvas, x: i32, ground: i32, beat: i32) {
-    let wood = hex(0xa5764c);
-    c.fill(wood, x, ground - 10, 36, 2);
-    c.fill(wood, x + 2, ground - 8, 2, 8);
-    c.fill(wood, x + 32, ground - 8, 2, 8);
-    for (i, color) in [0xe0635c, 0x79b7df, 0x9a7be0].map(hex).into_iter().enumerate() {
-        let i = i as i32;
-        let fx = x + 3 + i * 11;
-        c.fill(hex(0xcfe9f5), fx + 3, ground - 19, 3, 4);
-        c.fill(hex(0xcfe9f5), fx, ground - 15, 9, 5);
-        c.fill(color, fx + 1, ground - 13, 7, 3);
-        c.fill(color, fx + 3 + (beat + i) % 3, ground - 21 - (beat + i * 4) % 9, 1, 1);
     }
 }
 
@@ -342,7 +112,7 @@ fn cover(picture: &image::RgbImage, [w, h]: [usize; 2]) -> Vec<Color32> {
     out
 }
 
-type Drawn = (World, i32, [usize; 2], Color32, Color32, Backdrop, bool, String);
+type Drawn = ([usize; 2], bool, String);
 
 #[derive(Default)]
 pub struct Scenery {
@@ -371,44 +141,16 @@ impl Scenery {
         }
     }
 
-    /// Redraws what has changed. `size` is in points and `px` is an art pixel.
-    #[allow(clippy::too_many_arguments)]
-    pub fn update(
-        &mut self,
-        ctx: &Context,
-        size: Vec2,
-        px: f32,
-        kind: Backdrop,
-        path: &str,
-        pixelate: bool,
-        world: World,
-        theme: &Theme,
-        beat: i32,
-    ) {
-        if kind == Backdrop::Plain {
-            return;
-        }
+    /// Gets the picture ready. `size` is in points and `px` is an art pixel.
+    pub fn update(&mut self, ctx: &Context, size: Vec2, px: f32, path: &str, pixelate: bool) {
         let grid = [(size.x / px).ceil().max(8.0) as usize, (size.y / px).ceil().max(8.0) as usize];
-        // Only the landscape moves.
-        let beat = if kind == Backdrop::Landscape { beat } else { 0 };
-        let world = if kind == Backdrop::Landscape {
-            world
-        } else {
-            World { built: 0, building: false, testing: false, rain: false, night: false }
-        };
-        let key = (world, beat, grid, theme.background, theme.accent, kind, pixelate, path.to_owned());
+        let key = (grid, pixelate, path.to_owned());
         if self.drawn.as_ref() == Some(&key) {
             return;
         }
-        let mut canvas = Canvas::new(grid);
-        if kind == Backdrop::Picture {
-            self.read(path);
-        }
-        let picture = self.picture.as_ref().and_then(|p| p.image.as_ref().ok()).filter(|_| kind == Backdrop::Picture);
-        match picture {
-            Some(picture) => canvas.pixels = cover(picture, grid),
-            None => landscape(&mut canvas, &key.0, theme, beat),
-        }
+        self.read(path);
+        let Some(picture) = self.picture.as_ref().and_then(|p| p.image.as_ref().ok()) else { return };
+        let canvas = Canvas { size: grid, pixels: cover(picture, grid) };
         let set = |slot: &mut Option<TextureHandle>, name: &str, pixels: Vec<Color32>, options| {
             let image = ColorImage::new(grid, pixels);
             match slot {
@@ -416,7 +158,7 @@ impl Scenery {
                 None => *slot = Some(ctx.load_texture(name, image, options)),
             }
         };
-        set(&mut self.frost, "frost", canvas.on(theme.background).blurred(3), TextureOptions::LINEAR);
+        set(&mut self.frost, "frost", canvas.blurred(3), TextureOptions::LINEAR);
         set(&mut self.sharp, "backdrop", canvas.pixels, TextureOptions::NEAREST);
         if let Some(Picture { image: Ok(image), texture, .. }) = &mut self.picture
             && !pixelate
@@ -430,13 +172,10 @@ impl Scenery {
 
     /// The backdrop itself: the texture, and which part of it to show where.
     pub fn sharp(&self, window: Rect, px: f32, kind: Backdrop, pixelate: bool) -> Option<(TextureId, Rect)> {
-        if kind == Backdrop::Plain {
+        if kind != Backdrop::Picture || self.problem().is_some() {
             return None;
         }
-        if kind == Backdrop::Picture
-            && !pixelate
-            && let Some(texture) = self.picture.as_ref().and_then(|p| p.texture.as_ref())
-        {
+        if !pixelate && let Some(texture) = self.picture.as_ref().and_then(|p| p.texture.as_ref()) {
             let size = texture.resolution_vec2();
             let scale = (window.width() / size.x).max(window.height() / size.y);
             return Some((texture.id(), Rect::from_center_size(window.center(), size * scale)));
@@ -446,14 +185,13 @@ impl Scenery {
 
     /// The blurred copy that shows through the glass.
     pub fn frost(&self, window: Rect, px: f32, kind: Backdrop) -> Option<(TextureId, Rect)> {
-        if kind == Backdrop::Plain {
+        if kind != Backdrop::Picture || self.problem().is_some() {
             return None;
         }
         self.frost.as_ref().map(|t| (t.id(), self.whole(t, window, px)))
     }
 
-    /// The canvas may be a little larger than the window. Its lower left corner
-    /// is the fixed point, so that the ground stays put.
+    /// The canvas may be a little larger than the window.
     fn whole(&self, texture: &TextureHandle, window: Rect, px: f32) -> Rect {
         let size = texture.resolution_vec2() * px;
         Rect::from_min_size(eframe::egui::pos2(window.left(), window.bottom() - size.y), size)
@@ -464,32 +202,9 @@ impl Scenery {
 mod tests {
     use super::*;
 
-    fn world() -> World {
-        World { built: 4, building: true, testing: false, rain: false, night: false }
-    }
-
-    #[test]
-    fn the_ground_is_solid_and_the_sky_is_glass() {
-        for name in ["Milo", "One Half Light"] {
-            for world in [world(), World { rain: true, testing: true, built: 500, ..world() }] {
-                for size in [[8, 8], [400, 200]] {
-                    let mut canvas = Canvas::new(size);
-                    landscape(&mut canvas, &world, &Theme::named(name), 1234);
-                    let [w, h] = size;
-                    assert!(canvas.pixels[w * (h - GROUND as usize)..].iter().all(|c| c.a() == 255));
-                    if h > 100 {
-                        let clear = canvas.pixels[..w * 60].iter().filter(|c| c.a() == 0).count();
-                        assert!(clear > w * 50);
-                    }
-                }
-            }
-        }
-    }
-
     #[test]
     fn blur_keeps_a_flat_colour_flat() {
-        let mut canvas = Canvas::new([20, 10]);
-        canvas.fill(Color32::from_rgb(10, 100, 200), 0, 0, 20, 10);
+        let canvas = Canvas { size: [20, 10], pixels: vec![Color32::from_rgb(10, 100, 200); 200] };
         assert!(canvas.blurred(3).iter().all(|c| *c == Color32::from_rgb(10, 100, 200)));
     }
 

@@ -17,7 +17,7 @@ use eframe::egui::{
 
 use crate::config::{Config, Motion, PIXEL_FONT};
 use crate::session::{Listener, Session};
-use crate::theme::{Theme, fade, from_rgb};
+use crate::theme::{Theme, fade, from_rgb, mix};
 use crate::ui::kit::{crisp, label};
 use crate::{boxdraw, greeting, input};
 
@@ -419,10 +419,11 @@ impl View {
             let wave = (time as f32 * 0.8).fract() * 90.0 - 20.0;
             for (row, line) in session.greeting.iter().enumerate() {
                 for (column, (c, color)) in line.iter().enumerate().take_while(|(column, _)| *column < greeting::WIDE) {
-                    let away = (column as f32 + (6 - row) as f32 - wave).abs() / 13.0;
-                    let glow = if still { 1.0 } else { 0.3 + 0.7 * (1.0 - away).max(0.0) };
-                    let color = fade(*color, glow * on);
-                    paint_run(&painter, area, cell, Run { row, column, text: (*c).into(), color, flags: Flags::empty() });
+                    let away = (column as f32 + (5 - row) as f32 - wave).abs() / 13.0;
+                    let glow = if still { 1.0 } else { 0.42 + 0.58 * (1.0 - away).max(0.0) };
+                    // Mixed, not see-through: where strokes meet, two layers would show.
+                    let color = mix(theme.glass(), *color, glow * on);
+                    boxdraw::draw(&painter, *c, cell_rect(area, cell, column, row, 1), color, cell.pixel);
                 }
             }
             let wide = greeting::WIDE as f32 * cell.size.x;

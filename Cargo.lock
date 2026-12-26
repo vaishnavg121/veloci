@@ -2424,7 +2424,7 @@ dependencies = [
 
 [[package]]
 name = "veloci"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "alacritty_terminal",
  "arboard",

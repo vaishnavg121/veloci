@@ -5,7 +5,7 @@
 
 use std::f32::consts::FRAC_PI_2;
 
-use eframe::egui::{Color32, Painter, Pos2, Rect, Stroke, pos2, vec2};
+use eframe::egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
 
 /// Which edges a line character touches: left, right, up, down.
 /// 0 is no line, 1 is a thin line, 2 is a thick one.
@@ -77,10 +77,66 @@ fn quarters(c: char) -> Option<[bool; 4]> {
     Some([bits & 8 != 0, bits & 4 != 0, bits & 2 != 0, bits & 1 != 0])
 }
 
+type Point = (f32, f32);
+
+/// Strokes from edge to edge, which `greeting.rs` writes the name with. In the
+/// cell, x goes from 0 to 1 and y from 0 (top) to 1.
+fn strokes(c: char) -> Option<&'static [[Point; 2]]> {
+    Some(match c {
+        '╱' => &[[(0.0, 1.0), (1.0, 0.0)]],
+        '╲' => &[[(0.0, 0.0), (1.0, 1.0)]],
+        '⎽' => &[[(0.0, 1.0), (1.0, 1.0)]],
+        '⎸' => &[[(0.0, 0.0), (0.0, 1.0)]],
+        '⎹' => &[[(1.0, 0.0), (1.0, 1.0)]],
+        // An angle, and one with a straight side.
+        '⦟' => &[[(1.0, 0.0), (0.0, 1.0)], [(0.0, 1.0), (1.0, 1.0)]],
+        '⦜' => &[[(0.0, 0.0), (0.0, 1.0)], [(0.0, 1.0), (1.0, 1.0)]],
+        _ => return None,
+    })
+}
+
+/// Half a cell, cut from corner to corner.
+fn triangle(c: char) -> Option<[Point; 3]> {
+    let (nw, ne, sw, se) = ((0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0));
+    Some(match c {
+        '◢' => [sw, ne, se],
+        '◣' => [nw, sw, se],
+        '◤' => [nw, ne, sw],
+        '◥' => [nw, ne, se],
+        _ => return None,
+    })
+}
+
 /// Draws `c` into `cell` if it's one of ours. Returns `false` if the font
 /// should draw it. `pixel` is the size of one screen pixel.
 pub fn draw(painter: &Painter, c: char, cell: Rect, color: Color32, pixel: f32) -> bool {
     // Nearly every character stops here.
+    if !('\u{2300}'..='\u{29FF}').contains(&c) {
+        return false;
+    }
+    if let Some(lines) = strokes(c) {
+        let at = |(x, y): (f32, f32)| pos2(cell.left() + x * cell.width(), cell.top() + y * cell.height());
+        let wide = (cell.width() / 4.6).max(pixel);
+        for [from, to] in lines {
+            painter.line_segment([at(*from), at(*to)], Stroke::new(wide, color));
+            // Round ends, so that strokes of neighbouring cells join smoothly.
+            // A little smaller than the stroke, or they would show as beads.
+            painter.circle_filled(at(*from), wide / 2.0 - pixel * 0.35, color);
+            painter.circle_filled(at(*to), wide / 2.0 - pixel * 0.35, color);
+        }
+        return true;
+    }
+    if let Some(corners) = triangle(c) {
+        let points = corners.map(|(x, y)| pos2(cell.left() + x * cell.width(), cell.top() + y * cell.height()));
+        let mut mesh = Mesh::default();
+        points.iter().for_each(|point| mesh.colored_vertex(*point, color));
+        mesh.add_triangle(0, 1, 2);
+        painter.add(Shape::mesh(mesh));
+        // A mesh has jagged edges. A thin line smooths the slanted one.
+        let slant = if matches!(c, '◢' | '◤') { [cell.right_top(), cell.left_bottom()] } else { [cell.min, cell.max] };
+        painter.line_segment(slant, Stroke::new(pixel, color));
+        return true;
+    }
     if !('\u{2500}'..='\u{259F}').contains(&c) {
         return false;
     }
