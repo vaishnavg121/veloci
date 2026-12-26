@@ -2,6 +2,8 @@
 
 A pixel terminal for Windows with every shell you have, real glass, a quiet landscape behind your text, and Milo the dinosaur, who reacts to what happens. Written in Rust.
 
+![Veloci with the background on](docs/veloci.png)
+
 ## Run it
 
 Double-click `veloci.exe`. `veloci.exe C:\code` opens in a folder, and `veloci.exe -p Ubuntu` opens a shell by name.
@@ -32,6 +34,7 @@ The launcher (Ctrl+Shift+P) lists everything. These are the main ones:
 | Ctrl+Shift+W, Ctrl+Shift+Z | Close the pane, reopen the last tab |
 | Ctrl+Shift+F | Find in the output |
 | Ctrl+Comma, Ctrl+Shift+B | Settings, dashboard |
+| Ctrl+Shift+G, or the picture button in the bar | Background on or off |
 | Ctrl+C, Ctrl+V | Copy the selection (or stop the command), paste |
 | Ctrl+click | Open a web address |
 | F11, Windows key + ` | Full screen, show or hide Veloci from anywhere |
@@ -71,10 +74,13 @@ Each command that works adds a floor to the town. The moon wanes as you scroll b
 - **Shell integration** is how Milo knows things. Veloci wraps the shell's prompt so that it also prints invisible marks: a command started, or it ended with this exit code. `signals.rs` picks them out of the output.
 - The **background** is drawn first, small and then enlarged into art pixels. A veil in the shell's own colour goes over it, thinner towards the ground, and the text comes last. Settings > Look > Strength sets how much shows through.
 - The **window** is see-through, and Windows 11 frosts your desktop behind it (acrylic). Settings > Look > Glass sets how much.
-- **Panels** are real glass: `src/ui/glass.rs` holds a shader, a small program for the graphics card. It copies what is on screen behind a panel, blurs it, bends it along the rounded edge and lets the edge shine towards your mouse.
+- **Panels** are real glass: `src/ui/glass.rs` holds a shader, a small program for the graphics card. It copies what is on screen behind a panel, blurs it, bends it along the rounded edge and lets the edge shine towards your mouse. Clicks send ripples through it, a band of light sweeps over it when a longer command worked, and raindrops sit on it after one failed.
+- The **pills** at the bottom show your folder, your git branch and how the last command went. Click the first two to copy them.
 
 | File | Job |
 | --- | --- |
+| `src/ui/glass.rs` | Every kind of glass (`Sort`), and the shader. |
+| `assets/tools/icons.py` | Draws the icons. Run it with Python and Pillow after a change. |
 | `src/theme.rs` | Every colour. Copy a scheme in `SCHEMES` to make your own. |
 | `src/milo/sprite.rs` | Milo as letters, one for each pixel. |
 | `src/milo/mood.rs` | Which act follows what. `part_for` reads the command. |
