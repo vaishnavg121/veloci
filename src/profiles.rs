@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::config::{Config, CustomProfile};
 use crate::ui::pixel::icons;
 
-/// Which kind of shell it is. That decides how Nila hooks into its prompt.
+/// Which kind of shell it is. That decides how Veloci hooks into its prompt.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Kind {
     PowerShell,
@@ -45,7 +45,7 @@ impl Profile {
         Some(Self { name, kind, program, args: words.collect(), folder })
     }
 
-    /// A shell for a command line given to Nila when it was started.
+    /// A shell for a command line given to Veloci when it was started.
     pub fn for_command(words: &[String]) -> Option<Self> {
         let (program, args) = words.split_first()?;
         let name = Path::new(program).file_stem()?.to_string_lossy().into_owned();

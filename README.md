@@ -1,14 +1,14 @@
-# Nila
+# Veloci
 
 A pixel terminal for Windows with every shell you have, real glass, a quiet landscape behind your text, and Milo the dinosaur, who reacts to what happens. Written in Rust.
 
 ## Run it
 
-Double-click `nila.exe`. `nila.exe C:\code` opens in a folder, and `nila.exe -p Ubuntu` opens a shell by name.
+Double-click `veloci.exe`. `veloci.exe C:\code` opens in a folder, and `veloci.exe -p Ubuntu` opens a shell by name.
 
 ## Shells
 
-Nila finds these by itself: Windows PowerShell, PowerShell 7, Command Prompt, every Linux in WSL (such as Ubuntu), Git Bash, the Visual Studio prompts, and the servers in `~/.ssh/config`. Add your own in the settings file:
+Veloci finds these by itself: Windows PowerShell, PowerShell 7, Command Prompt, every Linux in WSL (such as Ubuntu), Git Bash, the Visual Studio prompts, and the servers in `~/.ssh/config`. Add your own in the settings file:
 
 ```toml
 [[profiles]]
@@ -34,7 +34,7 @@ The launcher (Ctrl+Shift+P) lists everything. These are the main ones:
 | Ctrl+Comma, Ctrl+Shift+B | Settings, dashboard |
 | Ctrl+C, Ctrl+V | Copy the selection (or stop the command), paste |
 | Ctrl+click | Open a web address |
-| F11, Windows key + ` | Full screen, show or hide Nila from anywhere |
+| F11, Windows key + ` | Full screen, show or hide Veloci from anywhere |
 
 Change any of them under `[keys]` in the settings file: `"ctrl+shift+m" = "zoom-pane"`.
 
@@ -68,7 +68,7 @@ Each command that works adds a floor to the town. The moon wanes as you scroll b
 
 - A **pseudoconsole** (ConPTY) is a console without a window. Windows gives us two pipes: one to type into, one to read from.
 - Output mixes text with **escape sequences**, such as `ESC[31m` for "red from here on". The `alacritty_terminal` library turns them into a grid.
-- **Shell integration** is how Milo knows things. Nila wraps the shell's prompt so that it also prints invisible marks: a command started, or it ended with this exit code. `signals.rs` picks them out of the output.
+- **Shell integration** is how Milo knows things. Veloci wraps the shell's prompt so that it also prints invisible marks: a command started, or it ended with this exit code. `signals.rs` picks them out of the output.
 - The **background** is drawn first, small and then enlarged into art pixels. A veil in the shell's own colour goes over it, thinner towards the ground, and the text comes last. Settings > Look > Strength sets how much shows through.
 - The **window** is see-through, and Windows 11 frosts your desktop behind it (acrylic). Settings > Look > Glass sets how much.
 - **Panels** are real glass: `src/ui/glass.rs` holds a shader, a small program for the graphics card. It copies what is on screen behind a panel, blurs it, bends it along the rounded edge and lets the edge shine towards your mouse.
@@ -87,6 +87,6 @@ Each command that works adds a floor to the town. The moon wanes as you scroll b
 | `src/platform.rs` | What only Windows can do. |
 | `src/actions.rs`, `src/config.rs` | Every action with its keys, and the settings. |
 
-Settings are in `%APPDATA%\Nila\settings.toml`.
+Settings are in `%APPDATA%\Veloci\settings.toml`.
 
 The fonts Departure Mono (Helena Zhang) and Pixelify Sans (The Pixelify Sans Project Authors) are under the SIL Open Font License. Their licences are in `assets`.

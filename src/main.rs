@@ -1,4 +1,4 @@
-//! Nila: a pixel glass terminal for Windows, with every shell you have and a
+//! Veloci: a pixel glass terminal for Windows, with every shell you have and a
 //! small dinosaur who reacts to what happens.
 //!
 //! - `app` holds everything together: tabs, keys, and what happens when.
@@ -31,9 +31,9 @@ mod view;
 use eframe::egui::{ViewportBuilder, WindowLevel};
 
 /// Change this (and `name` in Cargo.toml) to rename the app.
-pub const APP_NAME: &str = "Nila";
+pub const APP_NAME: &str = "Veloci";
 
-/// What Nila was asked to open: `nila [-p shell] [-d folder] [command ...]`.
+/// What Veloci was asked to open: `veloci [-p shell] [-d folder] [command ...]`.
 #[derive(Default, Debug, PartialEq)]
 pub struct Request {
     pub profile: Option<String>,
@@ -72,7 +72,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title(APP_NAME)
-            .with_app_id("nila")
+            .with_app_id("veloci")
             .with_icon(ui::window::app_icon())
             .with_inner_size([1160.0, 760.0])
             .with_min_inner_size([540.0, 320.0])

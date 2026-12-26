@@ -252,12 +252,12 @@ impl App {
         toggle(ui, theme, "Ask before stopping a command", &mut self.config.confirm_close);
         toggle(ui, theme, "Keep the window on top", &mut self.config.always_on_top);
         toggle(ui, theme, "Start maximized", &mut self.config.start_maximized);
-        toggle(ui, theme, "Windows key + ` shows and hides Nila", &mut self.config.summon_key);
+        toggle(ui, theme, "Windows key + ` shows and hides Veloci", &mut self.config.summon_key);
         note(ui, theme, "A change to this key counts from the next start.");
         if cfg!(windows) {
             let there = platform::in_explorer_menu();
             let mut wanted = there;
-            toggle(ui, theme, "\"Open in Nila\" when right-clicking a folder", &mut wanted);
+            toggle(ui, theme, "\"Open in Veloci\" when right-clicking a folder", &mut wanted);
             if wanted != there
                 && let Err(error) = platform::set_explorer_menu(wanted)
             {

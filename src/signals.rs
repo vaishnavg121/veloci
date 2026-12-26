@@ -1,4 +1,4 @@
-//! Lets Nila know what the shell is doing.
+//! Lets Veloci know what the shell is doing.
 //!
 //! A terminal only sees text, so it can't tell a prompt from a program's
 //! output. "Shell integration" fixes that: the shell's prompt also prints
@@ -198,23 +198,23 @@ impl<T: OnResize> OnResize for Tap<T> {
 /// refuses script files until you allow them. No double quotes in here: they
 /// would end the argument.
 const POWERSHELL: &str = "\
-$global:NilaState = @{ Prompt = $function:prompt; Read = $null; Ran = $false }; \
+$global:VelociState = @{ Prompt = $function:prompt; Read = $null; Ran = $false }; \
 function global:prompt { \
 $ok = $?; $code = $global:LASTEXITCODE; $e = [char]27; $b = [char]7; $marks = ''; \
-if ($global:NilaState.Ran) { \
+if ($global:VelociState.Ran) { \
 $result = if ($ok) { 0 } elseif ($code) { $code } else { 1 }; \
-$marks = $e + ']133;D;' + $result + $b; $global:NilaState.Ran = $false }; \
+$marks = $e + ']133;D;' + $result + $b; $global:VelociState.Ran = $false }; \
 if ($pwd.Provider.Name -eq 'FileSystem') { $marks += $e + ']9;9;' + $pwd.ProviderPath + $b }; \
 $marks += $e + ']133;A' + $b; \
-$text = (& $global:NilaState.Prompt) -join ''; \
+$text = (& $global:VelociState.Prompt) -join ''; \
 $global:LASTEXITCODE = $code; \
 $marks + $text + $e + ']133;B' + $b }; \
 if (Get-Module PSReadLine) { \
-$global:NilaState.Read = $function:PSConsoleHostReadLine; \
+$global:VelociState.Read = $function:PSConsoleHostReadLine; \
 function global:PSConsoleHostReadLine { \
-$line = & $global:NilaState.Read; \
+$line = & $global:VelociState.Read; \
 if ($line -and $line.Trim()) { \
-$e = [char]27; $b = [char]7; $global:NilaState.Ran = $true; \
+$e = [char]27; $b = [char]7; $global:VelociState.Ran = $true; \
 $safe = $line.Replace('\\', '\\\\').Replace([string][char]10, '\\x0a').Replace(';', '\\x3b'); \
 [Console]::Write($e + ']633;E;' + $safe + $b + $e + ']133;C' + $b) }; \
 $line } }";

@@ -1,5 +1,5 @@
 //! Your settings, kept in a text file that you can also edit by hand:
-//! `%APPDATA%\Nila\settings.toml`. The app notices when the file changes.
+//! `%APPDATA%\Veloci\settings.toml`. The app notices when the file changes.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -139,7 +139,7 @@ impl Config {
     }
 }
 
-/// The folder for Nila's files.
+/// The folder for Veloci's files.
 fn folder() -> PathBuf {
     let base = if cfg!(windows) {
         std::env::var_os("APPDATA").map(PathBuf::from)
@@ -162,8 +162,21 @@ pub struct Store {
     pub problem: Option<String>,
 }
 
+/// The app was called Nila at first. Brings the settings and tabs along.
+fn move_in(new: &Path) {
+    let old = new.with_file_name("Nila");
+    if new.exists() || !old.is_dir() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(new);
+    for name in ["settings.toml", "tabs.toml"] {
+        let _ = std::fs::copy(old.join(name), new.join(name));
+    }
+}
+
 impl Store {
     pub fn open() -> (Self, Config) {
+        move_in(&folder());
         let mut store = Self { path: folder().join("settings.toml"), seen: None, problem: None };
         let config = store.read().unwrap_or_default();
         (store, config)
@@ -247,6 +260,21 @@ mod tests {
     fn settings_from_older_versions_still_open() {
         let config: Config = toml::from_str("backdrop = \"desktop\"\nbar = \"icons\"\nglass = 55.0").unwrap();
         assert_eq!((config.backdrop, config.glass), (Backdrop::Plain, 55.0));
+    }
+
+    #[test]
+    fn settings_move_in_from_the_old_name() {
+        let base = std::env::temp_dir().join(format!("veloci-test-{}", std::process::id()));
+        let (old, new) = (base.join("Nila"), base.join("Veloci"));
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("settings.toml"), "scenery = 12.0").unwrap();
+        move_in(&new);
+        assert_eq!(std::fs::read_to_string(new.join("settings.toml")).unwrap(), "scenery = 12.0");
+        // The second time, what is there stays.
+        std::fs::write(new.join("settings.toml"), "scenery = 20.0").unwrap();
+        move_in(&new);
+        assert_eq!(std::fs::read_to_string(new.join("settings.toml")).unwrap(), "scenery = 20.0");
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

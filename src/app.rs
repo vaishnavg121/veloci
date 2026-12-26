@@ -952,7 +952,7 @@ impl App {
         }
     }
 
-    /// Arguments that open another Nila in the same shell and folder.
+    /// Arguments that open another Veloci in the same shell and folder.
     fn here(&self) -> Vec<String> {
         let Some(pane) = self.focused() else { return Vec::new() };
         let Saved { shell, folder } = pane.saved();

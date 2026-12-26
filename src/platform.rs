@@ -118,7 +118,7 @@ mod system {
         shell_open("open", target, "");
     }
 
-    /// Starts Nila again as administrator. Windows asks you first.
+    /// Starts Veloci again as administrator. Windows asks you first.
     pub fn open_as_admin(arguments: &[String]) -> bool {
         let quoted: Vec<String> = arguments.iter().map(|a| format!("\"{}\"", a.trim_end_matches('\\'))).collect();
         std::env::current_exe().is_ok_and(|program| shell_open("runas", program, &quoted.join(" ")))
@@ -137,7 +137,7 @@ mod system {
         super::clock([t.wYear, t.wMonth, t.wDayOfWeek, t.wDay, t.wHour, t.wMinute, t.wSecond].map(u32::from))
     }
 
-    const MENUS: [&str; 2] = [r"Software\Classes\Directory\Background\shell\Nila", r"Software\Classes\Directory\shell\Nila"];
+    const MENUS: [&str; 2] = [r"Software\Classes\Directory\Background\shell\Veloci", r"Software\Classes\Directory\shell\Veloci"];
 
     fn root() -> winreg::RegKey {
         winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
@@ -147,14 +147,18 @@ mod system {
         root().open_subkey(MENUS[0]).is_ok()
     }
 
-    /// Adds or removes "Open in Nila" when you right-click a folder. It only
+    /// Adds or removes "Open in Veloci" when you right-click a folder. It only
     /// touches your own user's settings, so it needs no administrator.
     pub fn set_explorer_menu(on: bool) -> std::io::Result<()> {
+        // Left over from when the app was called Nila.
+        for menu in MENUS {
+            let _ = root().delete_subkey_all(menu.replace("Veloci", "Nila"));
+        }
         let program = std::env::current_exe()?.to_string_lossy().into_owned();
         for menu in MENUS {
             if on {
                 let (key, _) = root().create_subkey(menu)?;
-                key.set_value("", &"Open in Nila")?;
+                key.set_value("", &"Open in Veloci")?;
                 key.set_value("Icon", &program)?;
                 let (command, _) = key.create_subkey("command")?;
                 command.set_value("", &format!("\"{program}\" -d \"%V.\""))?;

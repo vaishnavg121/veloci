@@ -195,7 +195,7 @@ impl App {
                     Closing::Pane(_) => "Close this pane?",
                     Closing::Tab(_) => "Close this tab?",
                     Closing::Others(_) => "Close the other tabs?",
-                    Closing::Window => "Close Nila?",
+                    Closing::Window => "Close Veloci?",
                 };
                 let rect = self.dialog(ui, layout, come, 440.0, 128.0, title);
                 let all: Vec<PaneId> = match closing {

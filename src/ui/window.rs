@@ -763,7 +763,7 @@ fn face(pen: &Pen, center: Pos2, frame: usize, theme: &Theme) {
 
 /// The icon in the taskbar and the title of the window.
 pub fn app_icon() -> IconData {
-    let picture = image::load_from_memory(include_bytes!("../../assets/nila.png")).map(image::DynamicImage::into_rgba8);
+    let picture = image::load_from_memory(include_bytes!("../../assets/veloci.png")).map(image::DynamicImage::into_rgba8);
     picture.map_or_else(
         |_| IconData::default(),
         |picture| IconData { width: picture.width(), height: picture.height(), rgba: picture.into_raw() },

@@ -1,9 +1,10 @@
 [package]
-name = "nila"
-version = "0.4.0"
+name = "veloci"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.95"
 description = "A pixel terminal for Windows, with every shell you have and a small dinosaur."
+repository = "https://github.com/vaishnavg121/veloci"
 publish = false
 
 [dependencies]
